@@ -1,0 +1,84 @@
+-- Run with psql as local database administrator after migration; never on production.
+\set ON_ERROR_STOP on
+begin;
+insert into auth.users (id,email) values
+('10000000-0000-4000-8000-000000000001','advisor@example.invalid'),
+('10000000-0000-4000-8000-000000000002','admin@example.invalid'),
+('10000000-0000-4000-8000-000000000003','other@example.invalid'),
+('10000000-0000-4000-8000-000000000004','disabled@example.invalid'),
+('10000000-0000-4000-8000-000000000005','office@example.invalid');
+insert into public.gc_tenants(id,name) values
+('20000000-0000-4000-8000-000000000001','Synthetic A'),
+('20000000-0000-4000-8000-000000000002','Synthetic B');
+insert into public.gc_memberships(tenant_id,user_id,role,active) values
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','advisor',true),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','admin',true),
+('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003','admin',true),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000004','advisor',false),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000005','administrative',true);
+insert into public.gc_contacts(tenant_id,owner_id,name) values
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','Own'),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','Other owner'),
+('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003','Other tenant');
+
+set local role authenticated;
+select set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000001',true);
+do $$ begin
+  if (select count(*) from public.gc_contacts) <> 1 then raise exception 'advisor visibility'; end if;
+  if (select count(*) from public.gc_tenants) <> 1 then raise exception 'tenant visibility'; end if;
+  if (select count(*) from public.gc_memberships) <> 1 then raise exception 'membership visibility'; end if;
+  update public.gc_contacts set name='Own edited' where name='Own';
+  if not found then raise exception 'own update denied'; end if;
+  update public.gc_contacts set name='Forbidden' where name='Other owner';
+  if found then raise exception 'foreign owner update'; end if;
+  begin
+    insert into public.gc_contacts(tenant_id,owner_id,name) values ('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003','Forbidden');
+    raise exception 'cross tenant insert allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    update public.gc_contacts set owner_id='10000000-0000-4000-8000-000000000002' where name='Own edited';
+    raise exception 'advisor reassignment allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    update public.gc_memberships set role='admin';
+    raise exception 'self escalation allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    delete from public.gc_contacts;
+    raise exception 'client delete allowed';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+select set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000002',true);
+do $$ begin
+  if (select count(*) from public.gc_contacts) <> 2 then raise exception 'admin tenant isolation'; end if;
+  begin
+    update public.gc_contacts set tenant_id='20000000-0000-4000-8000-000000000002';
+    raise exception 'tenant mutation allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    insert into public.gc_contacts(tenant_id,owner_id,name) values ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000003','Forbidden owner');
+    raise exception 'foreign tenant owner allowed';
+  exception when foreign_key_violation then null; end;
+end $$;
+select set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000004',true);
+do $$ begin
+  if exists(select 1 from public.gc_contacts) then raise exception 'inactive visibility'; end if;
+end $$;
+select set_config('request.jwt.claim.sub','10000000-0000-4000-8000-000000000005',true);
+do $$ begin
+  if (select count(*) from public.gc_contacts) <> 2 then raise exception 'office visibility'; end if;
+  update public.gc_contacts set name='Forbidden';
+  if found then raise exception 'office write allowed'; end if;
+end $$;
+reset role;
+set local role anon;
+select set_config('request.jwt.claim.sub','',true);
+do $$ begin
+  begin
+    perform 1 from public.gc_contacts;
+    raise exception 'anonymous read allowed';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+rollback;
