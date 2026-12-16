@@ -1,0 +1,14 @@
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {transition} from './crm.mjs';
+import {evaluateAgentAction as evaluate} from './arm.mjs';
+const a={id:'a',tenantId:'t',role:'advisor',active:true},d={id:'d',tenantId:'t',ownerId:'a',stage:'new'},g={tenantId:'t',active:true,mode:'auto',actions:['summarize','send_message','change_budget']};
+test('transition immutable',()=>{const r=transition(a,d,'qualified');assert.equal(r.ok,true);assert.equal(r.event.from,'new');assert.equal(d.stage,'new')});
+test('cross tenant denied',()=>assert.equal(transition(a,{...d,tenantId:'x'},'won').reason,'denied'));
+test('loss reason required',()=>assert.equal(transition(a,d,'lost').reason,'reason_required'));
+test('closed deal denied',()=>assert.equal(transition(a,{...d,stage:'won'},'new').reason,'closed'));
+test('read allowed',()=>assert.equal(evaluate(a,g,d,'summarize'),'allowed'));
+test('auto still needs approval',()=>assert.equal(evaluate(a,g,d,'change_budget'),'approval_required'));
+test('read mode cannot send',()=>assert.equal(evaluate(a,{...g,mode:'read'},d,'send_message'),'denied'));
+test('foreign agent denied',()=>assert.equal(evaluate(a,{...g,tenantId:'x'},d,'summarize'),'denied'));
+test('unknown action denied',()=>assert.equal(evaluate(a,{...g,actions:['unknown']},d,'unknown'),'denied'));
