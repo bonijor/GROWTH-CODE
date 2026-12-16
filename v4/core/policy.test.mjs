@@ -1,0 +1,12 @@
+import {test} from "node:test";
+import assert from "node:assert/strict";
+import {can} from "./policy.mjs";
+const actor={id:"a",tenantId:"t",role:"advisor",active:true};
+const own={tenantId:"t",ownerId:"a"};
+test("advisor owns record",()=>assert.equal(can(actor,"write",own),true));
+test("cross tenant denied even for admin",()=>assert.equal(can({...actor,role:"admin"},"read",{...own,tenantId:"other"}),false));
+test("other advisor denied",()=>assert.equal(can(actor,"read",{...own,ownerId:"b"}),false));
+test("inactive denied",()=>assert.equal(can({...actor,active:false},"read",own),false));
+test("unknown role denied",()=>assert.equal(can({...actor,role:"constructor"},"read",own),false));
+test("missing identity denied",()=>assert.equal(can({...actor,id:undefined},"write",{tenantId:"t"}),false));
+test("administrative read only",()=>assert.equal(can({...actor,role:"administrative"},"write",own),false));
