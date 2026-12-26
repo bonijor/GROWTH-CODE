@@ -35,6 +35,15 @@ create table gc_private.agents (
   active boolean not null default false, mode text not null check(mode in ('read','approval','auto')),
   actions text[] not null, primary key(tenant_id,id)
 );
+-- Hold the configuration stable until the review transaction commits.
+create function gc_private.lock_agent(agent uuid) returns setof gc_private.agents
+language sql security definer set search_path='' as $$
+  select * from gc_private.agents
+  where tenant_id=nullif(current_setting('gc.tenant',true),'')::uuid and id=agent for share
+$$;
+revoke all on function gc_private.lock_agent(uuid) from public, anon, authenticated;
+grant execute on function gc_private.lock_agent(uuid) to gc_api;
+
 create table gc_private.requests (
   tenant_id uuid, id uuid default gen_random_uuid(), deal_id uuid not null,
   version integer not null, agent_id uuid not null, requester uuid not null,

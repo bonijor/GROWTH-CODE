@@ -5,7 +5,13 @@ import {once} from 'node:events';
 import {server} from '../../server/api.mjs';
 
 export async function testRoutes({t,db,config,one,two,guest,a,b}) {
-  const pool=new pg.Pool({connectionString:config.DB_URL,max:2});
+  // Generated credentials exist only on the disposable runner.
+  const runtime=new URL(config.DB_URL);
+  runtime.username='gc_test_runtime';
+  runtime.password=randomUUID();
+  await db.query("create role gc_test_runtime login noinherit nobypassrls password '"+runtime.password+"'");
+  await db.query('grant gc_api to gc_test_runtime');
+  const pool=new pg.Pool({connectionString:runtime.href,max:2});
   const app=server({pool,url:config.API_URL,key:config.ANON_KEY});
   app.listen(0,'127.0.0.1');
   await once(app,'listening');
@@ -43,12 +49,26 @@ export async function testRoutes({t,db,config,one,two,guest,a,b}) {
   assert.deepEqual((await Promise.all([move(),move()])).sort(),[200,409]);
   const history=await call(one,url+'/events',200);
   assert.deepEqual(history.map(h=>h.stage),['new','qualified']);
+  // A forced event failure must roll back the update as well.
+  await db.query("alter table gc_private.deal_events add constraint test_failure check (stage <> 'quoted')");
+  try {
+    await call(one,url+'/stage',503,{version:2,stage:'quoted'});
+    assert.equal((await call(one,url,200)).version,2);
+    assert.equal((await call(one,url+'/events',200)).length,2);
+  } finally {
+    await db.query('alter table gc_private.deal_events drop constraint test_failure');
+  }
   const requests=url+'/approvals';
   const ask={agentId,version:2,action:'send_message',parameters:{text:'Synthetic'}};
   await call(one,requests,403,{...ask,action:'change_budget'});
   const request=await call(one,requests,201,ask);
   const decide=(user,r,status,decision='approved')=>call(user,requests+'/'+r.id+'/decision',status,{decision});
   await decide(two,request,403);
+  await db.query("update public.gc_memberships set role='administrative' where user_id=$1 and tenant_id=$2",[two.id,a]);
+  await call(two,url,200);
+  await call(two,root,403,{title:'Denied'});
+  await call(two,url+'/stage',403,{version:2,stage:'quoted'});
+  await call(two,requests,403);
   await db.query("update public.gc_memberships set role='admin' where user_id=$1 and tenant_id=$2",[two.id,a]);
   try {
     const own=await call(two,requests,201,ask);
@@ -61,6 +81,14 @@ export async function testRoutes({t,db,config,one,two,guest,a,b}) {
     assert.equal(log[0].status,'approved');
     assert.deepEqual(log[0].parameters,ask.parameters);
     await decide(two,await call(one,requests,201,ask),200,'rejected');
+    const expired=await call(one,requests,201,ask);
+    await db.query("update gc_private.requests set expires_at=now()-interval '1 hour' where id=$1",[expired.id]);
+    await decide(two,expired,409);
+    const disabled=await call(one,requests,201,ask);
+    await db.query('update gc_private.agents set active=false where id=$1',[agentId]);
+    await decide(two,disabled,403);
+    await call(one,requests,403,ask);
+    await db.query('update gc_private.agents set active=true where id=$1',[agentId]);
     const stale=await call(one,requests,201,ask);
     await call(one,url+'/stage',200,{stage:'lost',version:2,reason:'Declined'});
     await decide(two,stale,409);

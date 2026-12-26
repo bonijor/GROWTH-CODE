@@ -96,7 +96,7 @@ async function route(db, actor, method, id, child, requestId, body) {
       order by r.requested_at desc`,[...path,deal.version,u,actor.role]);
   }
   async function checkAgent(principal,agentId,action) {
-    const agent=await first('select * from gc_private.agents where tenant_id=$1 and id=$2',[t,agentId]);
+    const agent=await first('select * from gc_private.lock_agent($1)',[agentId]);
     permit(agent && evaluateAgentAction(principal,{...agent,tenantId:t},record,action)==='approval_required');
   }
   if (!requestId) {

@@ -2,6 +2,14 @@
 
 Isolated implementation in v4/. The existing root demo remains unchanged.
 
+## Server development
+
+See [server setup and HTTP contract](server/README.md) for the protected
+opportunity and approval endpoints on this feature branch. Its third
+migration adds private tables and a dedicated database role. The previous
+two-migration instructions below cover the original contacts suite only.
+The branch workflow runs all three migrations and the HTTP suite.
+
 ## Authorization and local verification
 
 Run `node --test v4/core/*.test.mjs` from the repository root with Node 22+.
