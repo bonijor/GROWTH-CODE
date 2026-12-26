@@ -39,6 +39,15 @@ async function rows(client) {
   return result.data;
 }
 
+async function assertBlocked(db, other) {
+  for (let i=0; i<100; i++) {
+    const lock = await db.query('select pg_backend_pid()=any(pg_blocking_pids($1)) as waiting',[other.processID]);
+    if (lock.rows[0].waiting) return;
+    await delay(40);
+  }
+  assert.fail('the second operation must wait for the first transaction');
+}
+
 test('real local Auth and RLS', { timeout: 90000 }, async t => {
   const db = connection();
   await db.connect();
@@ -77,6 +86,11 @@ test('real local Auth and RLS', { timeout: 90000 }, async t => {
     assert.deepEqual(scoped.data,[{name:'Second'}]);
   });
 
+  await t.test('PostgREST does not expose the trigger schema', async () => {
+    const result = await two.client.schema('gc_private').from('gc_contacts').select('id');
+    assert.equal(result.error?.code, 'PGRST106');
+  });
+
   await t.test('deactivation wins before assignment and revokes the existing session', async () => {
     const other = connection();
     await other.connect();
@@ -86,19 +100,37 @@ test('real local Auth and RLS', { timeout: 90000 }, async t => {
       await db.query('update public.gc_memberships set active=false where tenant_id=$1 and user_id=$2',[a,one.id]);
       pending = other.query(`insert into public.gc_contacts(tenant_id,owner_id,name)
         values ($1,$2,'Concurrent')`,[a,one.id]).then(() => 'unexpected success', err => err.code);
-      let waiting = false;
-      for (let i=0; i<100 && !waiting; i++) {
-        const lock = await db.query('select pg_backend_pid()=any(pg_blocking_pids($1)) as waiting',[other.processID]);
-        waiting = lock.rows[0].waiting;
-        if (!waiting) await delay(40);
-      }
-      assert.ok(waiting, 'assignment must wait for the membership transaction');
+      await assertBlocked(db, other);
       await db.query('commit');
       assert.equal(await pending, '23503');
       assert.deepEqual(await resolveActor(one.client,a), {ok:false,reason:'denied'});
       assert.deepEqual(await rows(one.client), []);
       const history = await db.query('select name from public.gc_contacts where tenant_id=$1',[a]);
       assert.deepEqual(history.rows,[{name:'First'}]);
+    } finally {
+      await db.query('rollback');
+      await pending;
+      await other.end();
+    }
+  });
+
+  await t.test('assignment first preserves history and blocks deactivation until commit', async () => {
+    await db.query('update public.gc_memberships set active=true where tenant_id=$1 and user_id=$2',[a,one.id]);
+    const other = connection();
+    await other.connect();
+    let pending;
+    try {
+      await db.query('begin');
+      await db.query("insert into public.gc_contacts(tenant_id,owner_id,name) values ($1,$2,'Before revocation')",
+        [a,one.id]);
+      pending = other.query('update public.gc_memberships set active=false where tenant_id=$1 and user_id=$2',
+        [a,one.id]).then(result => result.rowCount, err => err.code);
+      await assertBlocked(db, other);
+      await db.query('commit');
+      assert.equal(await pending, 1);
+      assert.deepEqual(await rows(one.client), []);
+      const history = await db.query('select name from public.gc_contacts where tenant_id=$1 order by name',[a]);
+      assert.deepEqual(history.rows,[{name:'Before revocation'},{name:'First'}]);
     } finally {
       await db.query('rollback');
       await pending;

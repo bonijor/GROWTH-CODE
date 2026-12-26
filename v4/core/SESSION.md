@@ -6,7 +6,7 @@ Integration contract: use only a request-scoped server client authenticated with
 
 Missing sessions reported as AuthSessionMissingError and 401/403 responses are denied. Unexpected provider failures remain unavailable. Roles come from policy.mjs. Scope every data query to the selected tenant even if the same person belongs to multiple tenants. RLS allows rows for every valid membership under its own role. The client must present the same verified identity for the membership lookup and the actual operation.
 
-Historical test run with node --test v4/core/session.test.mjs. Local Node v22.16.0 on 2026-12-15: 13 tests passed, 0 failed, with synthetic mocked responses. PostgreSQL and live Supabase Auth not tested. Next: install and pin Next.js/TypeScript/SSR dependencies, implement per-request cookie client and protected routes, then exercise against disposable PostgreSQL/Supabase. No root demo changes.
+Historical test run with node --test v4/core/session.test.mjs. Local Node v22.16.0 on 2026-12-15: 13 tests passed, 0 failed, with synthetic mocked responses. That historical run did not use PostgreSQL or live Supabase Auth. See ../README.md for subsequent local integration results. Next: install and pin Next.js/TypeScript/SSR dependencies, implement per-request cookie client and protected routes, then exercise against disposable PostgreSQL/Supabase. No root demo changes.
 
 References:
 - https://supabase.com/docs/reference/javascript/auth-getuser

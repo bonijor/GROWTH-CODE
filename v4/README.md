@@ -34,9 +34,17 @@ conceptual. A private trigger checks new assignments under the table owner
 and locks the target membership for the transaction. Deactivation preserves
 history. Authorized supervisors and admins can reassign existing contacts.
 
-### Pending SQL verification
+### SQL verification on the isolated review branch
 
-Neither migration nor the SQL suite has been executed in this review.
+[GitHub Actions run 51958710619](https://github.com/bonijor/GROWTH-CODE/actions/runs/51958710619)
+passed on commit `8c13ece` on 2026-12-26 using a fresh local Supabase
+stack and PostgreSQL 17.6. Both migrations, the SQL fixture and rollback
+check, 47 Node tests and the separate live local Auth/PostgREST tests passed.
+That run covered deactivation before assignment. The next revision also
+checks the reverse order and private schema exposure. Check the run on the
+exact revision under review. This workflow runs only on pushes to
+`fix/pr1-v4-tenant-guards`. It does not validate the original PR branch.
+
 On a clean local instance, confirm the database and local port before using
 the following commands as database administrator. Run from repository root.
 Use local credentials via the normal psql prompt or a private password file.
@@ -50,9 +58,11 @@ psql -X -h 127.0.0.1 -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 \
 
 Require exit 0 and the final rollback check. The test uses synthetic users
 and simulated JWT claims. It cannot verify token issuance or actual Auth.
-Also test real local sessions and concurrent assignment/deactivation using
-two connections. Verify grants, trigger ownership and schema exposure.
-Capture the database version, logs and any failures. No live rollout.
+The separate CI integration test uses real local Auth, PostgREST and
+two PostgreSQL connections. It checks role resolution, revocation, schema
+exposure, grants, trigger ownership and both transaction orders. The runner
+destroys the local stack after testing. Application routes, browser cookies
+and external services remain outside this test. No live rollout.
 
 ### Rollback
 
