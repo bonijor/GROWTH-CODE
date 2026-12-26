@@ -1,0 +1,242 @@
+-- Run with psql as local database administrator after migration; never on production.
+\set ON_ERROR_STOP on
+begin;
+insert into auth.users (id,email) values
+('10000000-0000-4000-8000-000000000001','advisor@example.invalid'),
+('10000000-0000-4000-8000-000000000002','admin@example.invalid'),
+('10000000-0000-4000-8000-000000000003','other@example.invalid'),
+('10000000-0000-4000-8000-000000000004','disabled@example.invalid'),
+('10000000-0000-4000-8000-000000000005','office@example.invalid'),
+('10000000-0000-4000-8000-000000000006','supervisor@example.invalid'),
+('10000000-0000-4000-8000-000000000007','no-membership@example.invalid');
+insert into public.gc_tenants(id,name) values
+('20000000-0000-4000-8000-000000000001','Synthetic A'),
+('20000000-0000-4000-8000-000000000002','Synthetic B');
+insert into public.gc_memberships(tenant_id,user_id,role,active) values
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','advisor',true),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','admin',true),
+('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003','admin',true),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000004','advisor',false),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000005','administrative',true),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000006','supervisor',true);
+insert into public.gc_contacts(tenant_id,owner_id,name) values
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','Own'),
+('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','Other owner'),
+('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003','Other tenant');
+
+set local role authenticated;
+do $$ begin
+  if has_schema_privilege(current_user,'gc_private','USAGE') then
+    raise exception 'private trigger schema visible';
+  end if;
+end $$;
+
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  if not exists (select 1 from public.gc_contacts where name='Own') then raise exception 'missing own'; end if;
+  if (select count(*) from public.gc_contacts) <> 1 then raise exception 'advisor visibility'; end if;
+  if (select count(*) from public.gc_tenants) <> 1 then raise exception 'tenant visibility'; end if;
+  if (select count(*) from public.gc_memberships) <> 1 then raise exception 'membership visibility'; end if;
+  update public.gc_contacts set name='Own edited' where name='Own';
+  if not found then raise exception 'own update denied'; end if;
+  if not exists(select 1 from public.gc_contacts where name='Own edited') then raise exception 'own edit missing'; end if;
+  update public.gc_contacts set name='Forbidden' where name='Other owner';
+  if found then raise exception 'foreign owner update'; end if;
+  begin
+    insert into public.gc_contacts(tenant_id,owner_id,name) values ('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000003','Forbidden');
+    raise exception 'cross tenant insert allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    update public.gc_contacts set owner_id='10000000-0000-4000-8000-000000000002' where name='Own edited';
+    raise exception 'advisor reassignment allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    update public.gc_memberships set role='admin';
+    raise exception 'self escalation allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    delete from public.gc_contacts;
+    raise exception 'client delete allowed';
+  exception when insufficient_privilege then null; end;
+end $$;
+
+savepoint advisor_insert;
+insert into public.gc_contacts(tenant_id,owner_id,name)
+  values ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000001','New own');
+do $$ begin
+  if not exists(select 1 from public.gc_contacts where name='New own') then raise exception 'own insert missing'; end if;
+  begin
+    insert into public.gc_contacts(tenant_id,owner_id,name)
+      values ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','Not owned');
+    raise exception 'advisor inserted for another owner';
+  exception when insufficient_privilege then null; end;
+end $$;
+rollback to advisor_insert;
+
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000002","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  if (select count(*) from public.gc_contacts) <> 2 then raise exception 'admin tenant isolation'; end if;
+  begin
+    update public.gc_contacts set tenant_id='20000000-0000-4000-8000-000000000002';
+    raise exception 'tenant mutation allowed';
+  exception when insufficient_privilege then null; end;
+  begin
+    insert into public.gc_contacts(tenant_id,owner_id,name) values ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000003','Forbidden owner');
+    raise exception 'foreign tenant owner allowed';
+  exception when foreign_key_violation then null; end;
+end $$;
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000004","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  if exists(select 1 from public.gc_contacts) then raise exception 'inactive visibility'; end if;
+end $$;
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000005","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  if (select count(*) from public.gc_contacts) <> 2 then raise exception 'office visibility'; end if;
+  update public.gc_contacts set name='Forbidden';
+  if found then raise exception 'office write allowed'; end if;
+  begin
+    insert into public.gc_contacts(tenant_id,owner_id,name)
+      values ('20000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000005','Office');
+    raise exception 'office insert allowed';
+  exception when insufficient_privilege then null; end;
+end $$;
+-- Run the same positive and negative checks under both elevated tenant roles.
+do $$
+declare
+  principal uuid;
+  a constant uuid := '20000000-0000-4000-8000-000000000001';
+  b constant uuid := '20000000-0000-4000-8000-000000000002';
+  advisor constant uuid := '10000000-0000-4000-8000-000000000001';
+  disabled constant uuid := '10000000-0000-4000-8000-000000000004';
+  outsider constant uuid := '10000000-0000-4000-8000-000000000003';
+  target uuid;
+begin
+  foreach principal in array array['10000000-0000-4000-8000-000000000002'::uuid,
+                                    '10000000-0000-4000-8000-000000000006'::uuid] loop
+    perform set_config('request.jwt.claims',jsonb_build_object(
+      'sub',principal,'role','authenticated','is_anonymous',false)::text,true);
+    if (select count(*) from public.gc_memberships) <> 1 or
+       not exists(select 1 from public.gc_memberships where user_id=principal and tenant_id=a) or
+       exists(select 1 from public.gc_tenants where id<>a) or
+       exists(select 1 from public.gc_contacts where tenant_id<>a) then
+      raise exception 'scope error for %',principal;
+    end if;
+    insert into public.gc_contacts(tenant_id,owner_id,name) values (a,advisor,'Team contact') returning id into target;
+    update public.gc_contacts set name='Assigned',owner_id=principal where id=target;
+    if not found or not exists(select 1 from public.gc_contacts where id=target and owner_id=principal and name='Assigned') then
+      raise exception 'local assignment failed for %',principal;
+    end if;
+    update public.gc_contacts set name='Foreign change' where tenant_id=b;
+    if found then raise exception 'foreign update for %',principal; end if;
+    begin
+      insert into public.gc_contacts(tenant_id,owner_id,name) values (b,outsider,'Foreign');
+      raise exception 'foreign insert for %',principal;
+    exception when insufficient_privilege then null; end;
+    begin
+      insert into public.gc_contacts(tenant_id,owner_id,name) values (a,disabled,'Disabled');
+      raise exception 'inactive insert for %',principal;
+    exception when foreign_key_violation then null; end;
+    begin
+      update public.gc_contacts set owner_id=disabled where id=target;
+      raise exception 'inactive assignment for %',principal;
+    exception when foreign_key_violation then null; end;
+    begin
+      update public.gc_contacts set owner_id=outsider where id=target;
+      raise exception 'foreign assignment for %',principal;
+    exception when foreign_key_violation then null; end;
+    begin
+      update public.gc_contacts set created_at=now() where id=target;
+      raise exception 'timestamp writable';
+    exception when insufficient_privilege then null; end;
+    begin
+      update public.gc_contacts set id=gen_random_uuid() where id=target;
+      raise exception 'id writable';
+    exception when insufficient_privilege then null; end;
+    begin
+      insert into public.gc_memberships(tenant_id,user_id,role) values (a,outsider,'admin');
+      raise exception 'client provisioned membership';
+    exception when insufficient_privilege then null; end;
+  end loop;
+end $$;
+
+-- No access for missing/inactive memberships, anonymous Auth sessions,
+-- or a missing, null or wrongly typed claim on an otherwise valid member.
+do $$
+declare
+  claims jsonb;
+  a constant uuid := '20000000-0000-4000-8000-000000000001';
+  advisor constant uuid := '10000000-0000-4000-8000-000000000001';
+  member constant jsonb := jsonb_build_object('sub',advisor,'role','authenticated');
+begin
+  foreach claims in array array[
+    member, member || '{"is_anonymous":true}'::jsonb, member || '{"is_anonymous":"false"}'::jsonb,
+    member || '{"is_anonymous":null}'::jsonb,
+    '{"role":"authenticated","is_anonymous":false}'::jsonb,
+    '{"role":"authenticated","sub":"10000000-0000-4000-8000-000000000004","is_anonymous":false}'::jsonb,
+    '{"role":"authenticated","sub":"10000000-0000-4000-8000-000000000007","is_anonymous":false}'::jsonb
+  ] loop
+    perform set_config('request.jwt.claims',claims::text,true);
+    if exists(select 1 from public.gc_contacts) or exists(select 1 from public.gc_tenants)
+       or exists(select 1 from public.gc_memberships) then raise exception 'unexpected visibility for %',claims; end if;
+    update public.gc_contacts set name='Unauthorized';
+    if found then raise exception 'unauthorized update'; end if;
+    begin
+      insert into public.gc_contacts(tenant_id,owner_id,name) values (a,advisor,'Unauthorized');
+      raise exception 'unauthorized insert';
+    exception when insufficient_privilege then null; end;
+  end loop;
+end $$;
+
+-- Revocation takes effect on the next query. Keep the historical contact.
+reset role;
+update public.gc_memberships set active=false where user_id='10000000-0000-4000-8000-000000000001';
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000001","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  if exists(select 1 from public.gc_contacts) then raise exception 'revoked user still reads'; end if;
+end $$;
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000002","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  update public.gc_contacts set name='Retained' where name='Own edited';
+  if not found then raise exception 'history lost'; end if;
+  update public.gc_contacts set owner_id='10000000-0000-4000-8000-000000000002' where name='Retained';
+  if not found then raise exception 'cannot reassign history'; end if;
+end $$;
+
+-- A user with two memberships gets the role of each row's tenant.
+reset role;
+insert into public.gc_memberships(tenant_id,user_id,role) values
+  ('20000000-0000-4000-8000-000000000002','10000000-0000-4000-8000-000000000002','administrative');
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"10000000-0000-4000-8000-000000000002","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  if (select count(*) from public.gc_tenants) <> 2 or
+     not exists(select 1 from public.gc_contacts where name='Other tenant') then
+    raise exception 'second membership missing';
+  end if;
+  update public.gc_contacts set name='Unauthorized' where name='Other tenant';
+  if found then raise exception 'role leaked across memberships'; end if;
+  update public.gc_contacts set name='Admin edited' where name='Retained';
+  if not found then raise exception 'first role lost'; end if;
+end $$;
+reset role;
+set local role anon;
+select set_config('request.jwt.claims','{}',true);
+do $$ begin
+  begin
+    perform 1 from public.gc_contacts;
+    raise exception 'anonymous read allowed';
+  exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+rollback;
+
+-- Verify the transaction did not leave synthetic principals or tenants behind.
+do $$ begin
+  if exists (select 1 from public.gc_tenants where id in
+      ('20000000-0000-4000-8000-000000000001','20000000-0000-4000-8000-000000000002'))
+     or exists (select 1 from auth.users where id between
+      '10000000-0000-4000-8000-000000000001' and '10000000-0000-4000-8000-000000000007') then
+    raise exception 'fixture rollback incomplete';
+  end if;
+end $$;
