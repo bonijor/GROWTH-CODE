@@ -1,0 +1,74 @@
+import assert from 'node:assert/strict';
+import pg from 'pg';
+import {randomUUID} from 'node:crypto';
+import {once} from 'node:events';
+import {server} from '../../server/api.mjs';
+
+export async function testRoutes({t,db,config,one,two,guest,a,b}) {
+  const pool=new pg.Pool({connectionString:config.DB_URL,max:2});
+  const app=server({pool,url:config.API_URL,key:config.ANON_KEY});
+  app.listen(0,'127.0.0.1');
+  await once(app,'listening');
+  t.after(async()=>{app.close(); await pool.end();});
+  const root='/v4/tenants/'+a+'/deals';
+  const call=async(user,path,status,body)=>{
+    const headers={'Content-Type':'application/json'};
+    if(user) headers.Authorization='Bearer '+(user.client?(await user.client.auth.getSession()).data.session.access_token:user);
+    const res=await fetch('http://127.0.0.1:'+app.address().port+path,{
+      headers,method:body?'POST':'GET',body:JSON.stringify(body)});
+    const data=await res.json();
+    assert.equal(res.status,status,path+' '+(data.error||res.status));
+    assert.equal(res.headers.get('cache-control'),'no-store');
+    return data;
+  };
+  const agentId=randomUUID();
+  await db.query("insert into gc_private.agents(tenant_id,id,active,mode,actions) values ($1,$2,true,'auto',array['send_message'])",[a,agentId]);
+  await call(null,root,401);
+  await call('invalid',root,401);
+  await call(guest,root,403);
+  await call(one,root.replace(a,b),403);
+  await call(one,root,400,{title:'Test',owner_id:two.id});
+  const deal=await call(one,root,201,{title:'New opportunity'});
+  const url=root+'/'+deal.id;
+  assert.equal((await call(one,url,200)).owner_id,one.id);
+  await call(two,url.replace(a,b),404);
+  const other=await call(two,root,201,{title:'Team'});
+  await call(one,root+'/'+other.id,404);
+  assert.equal((await call(one,root,200)).length,1);
+  await call(one,url+'/stage',422,{stage:'lost',version:1});
+  const move=()=>fetch('http://127.0.0.1:'+app.address().port+url+'/stage',{
+    method:'POST',headers:{Authorization:'Bearer '+token,'content-type':'application/json'},
+    body:JSON.stringify({stage:'qualified',version:1})}).then(r=>r.status);
+  const token=(await one.client.auth.getSession()).data.session.access_token;
+  assert.deepEqual((await Promise.all([move(),move()])).sort(),[200,409]);
+  const history=await call(one,url+'/events',200);
+  assert.deepEqual(history.map(h=>h.stage),['new','qualified']);
+  const requests=url+'/approvals';
+  const ask={agentId,version:2,action:'send_message',parameters:{text:'Synthetic'}};
+  await call(one,requests,403,{...ask,action:'change_budget'});
+  const request=await call(one,requests,201,ask);
+  const decide=(user,r,status,decision='approved')=>call(user,requests+'/'+r.id+'/decision',status,{decision});
+  await decide(two,request,403);
+  await db.query("update public.gc_memberships set role='admin' where user_id=$1 and tenant_id=$2",[two.id,a]);
+  try {
+    const own=await call(two,requests,201,ask);
+    await decide(two,own,403);
+    await decide(two,request,200);
+    await decide(two,request,409,'rejected');
+    const log=await call(one,requests,200);
+    assert.equal(log.length,1);
+    assert.equal(log[0].reviewer,two.id);
+    assert.equal(log[0].status,'approved');
+    assert.deepEqual(log[0].parameters,ask.parameters);
+    await decide(two,await call(one,requests,201,ask),200,'rejected');
+    const stale=await call(one,requests,201,ask);
+    await call(one,url+'/stage',200,{stage:'lost',version:2,reason:'Declined'});
+    await decide(two,stale,409);
+    await call(one,url+'/stage',422,{stage:'new',version:3});
+    await db.query("update public.gc_memberships set active=false where user_id=$1 and tenant_id=$2",[one.id,a]);
+    await call(one,url,403);
+  } finally {
+    await db.query("update public.gc_memberships set active=true where user_id=$1 and tenant_id=$2",[one.id,a]);
+    await db.query("update public.gc_memberships set role='supervisor' where user_id=$1 and tenant_id=$2",[two.id,a]);
+  }
+}

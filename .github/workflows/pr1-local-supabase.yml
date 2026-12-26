@@ -1,7 +1,7 @@
 name: PR 1 local Supabase validation
 on:
   push:
-    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation]
+    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation, feat/v4-protected-crm-arm]
 permissions:
   contents: read
 jobs:
@@ -48,6 +48,8 @@ jobs:
             -c 'show server_version' \
             -f v4/supabase/migrations/20261215220300_tenant_contacts.sql \
             -f v4/supabase/migrations/20261226000100_membership_guards.sql \
+            -f v4/supabase/migrations/20261226000200_crm_arm.sql \
+            -c 'grant gc_api to postgres' \
             -f v4/supabase/tests/tenant_contacts.psql
           psql -X -h 127.0.0.1 -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
       - name: Live local Auth, PostgREST, membership revocation and concurrent assignment

@@ -1,0 +1,8 @@
+{
+  "name": "growth-code-v4-server",
+  "private": true,
+  "type": "module",
+  "engines": {"node": ">=22"},
+  "scripts": {"start": "node start.mjs"},
+  "dependencies": {"@supabase/supabase-js": "2.89.0", "pg": "8.16.3"}
+}

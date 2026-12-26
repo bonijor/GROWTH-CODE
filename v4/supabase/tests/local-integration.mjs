@@ -1,3 +1,4 @@
+import { testRoutes } from './routes.mjs';
 // Standalone CI process, only on an empty throwaway Supabase CLI project.
 // The CI job destroys the project, including these committed synthetic rows.
 import { execFileSync } from 'node:child_process';
@@ -89,6 +90,10 @@ test('real local Auth and RLS', { timeout: 90000 }, async t => {
   await t.test('PostgREST does not expose the trigger schema', async () => {
     const result = await two.client.schema('gc_private').from('gc_contacts').select('id');
     assert.equal(result.error?.code, 'PGRST106');
+  });
+
+  await t.test('HTTP persistence and approvals', async t => {
+    await testRoutes({t,db,config,one,two,guest,a,b});
   });
 
   await t.test('deactivation wins before assignment and revokes the existing session', async () => {
