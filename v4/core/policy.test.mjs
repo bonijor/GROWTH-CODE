@@ -15,3 +15,28 @@ test("supervisor reads and writes unowned records",()=>{for(const action of ["re
 test("only admin manages",()=>{for(const role of Object.keys(roles)) assert.equal(can({...actor,role},"manage",own),role==="admin")});
 test("invalid identifiers rejected",()=>{for(const id of [null,123,{}," "]) assert.equal(can({...actor,id},"read",own),false)});
 test("permission lists immutable",()=>assert.throws(()=>roles.advisor.push("manage"),TypeError));
+
+test('role matrix applies to owned and other records within one tenant', () => {
+  for (const [role, allowed] of Object.entries({
+    admin: ['read','write','manage'], supervisor: ['read','write'],
+    advisor: ['read','write'], administrative: ['read']
+  })) {
+    for (const ownerId of ['a','b']) {
+      for (const action of ['read','write','manage','delete']) {
+        const expected = allowed.includes(action) && (role !== 'advisor' || ownerId === 'a');
+        const principal = { ...actor, role };
+        const record = { ...own, ownerId };
+        assert.equal(can(principal, action, record), expected);
+        assert.equal(can(principal, action, { ...record, tenantId: 'other' }), false);
+        assert.equal(can({ ...principal, active: false }, action, record), false);
+      }
+    }
+  }
+});
+test('role and identifiers must be canonical strings', () => {
+  for (const role of ['__proto__', 'toString', ['admin'], null, 'admin ']) {
+    assert.equal(can({ ...actor, role }, 'read', own), false);
+  }
+  assert.equal(can({ ...actor, id: ' a' }, 'read', { ...own, ownerId: ' a' }), false);
+  assert.equal(can({ ...actor, tenantId: 't ' }, 'read', { ...own, tenantId: 't ' }), false);
+});
