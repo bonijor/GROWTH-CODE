@@ -1,0 +1,61 @@
+name: PR 1 local Supabase validation
+on:
+  push:
+    branches: [fix/pr1-v4-tenant-guards]
+permissions:
+  contents: read
+jobs:
+  validation:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@6044e13b5dc448c55e2357c09f80417699197238
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Node domain and session tests
+        run: node --test v4/core/*.test.mjs
+      - name: Prepare disposable local Supabase and test dependencies
+        run: |
+          set -euo pipefail
+          mkdir "$RUNNER_TEMP/gc-local"
+          cp -R v4 "$RUNNER_TEMP/gc-local/"
+          cd "$RUNNER_TEMP/gc-local"
+          curl -fsSL --retry 3 -o cli.tar.gz https://github.com/supabase/cli/releases/download/v2.65.5/supabase_linux_amd64.tar.gz
+          echo '5fd9dec86b5a5f59f129a57e69b80e11511636d7736755bf3f5225bc76dad723  cli.tar.gz' | sha256sum -c -
+          mkdir bin
+          tar -xzf cli.tar.gz -C bin supabase
+          echo "$PWD/bin" >> "$GITHUB_PATH"
+          ./bin/supabase init
+          sed -i 's/^enable_anonymous_sign_ins = false/enable_anonymous_sign_ins = true/' supabase/config.toml
+          grep -q '^enable_anonymous_sign_ins = true' supabase/config.toml
+          npm install --ignore-scripts --no-audit --no-fund --no-save @supabase/supabase-js@2.89.0 pg@8.16.3
+          command -v psql
+      - name: Start isolated stack on runner
+        run: |
+          cd "$RUNNER_TEMP/gc-local"
+          supabase start > /dev/null
+      - name: Apply migrations and verify RLS and fixture rollback
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/gc-local"
+          export PGPASSWORD="$(supabase status -o json | python3 -c 'import json,sys,urllib.parse as u; print(u.urlparse(json.load(sys.stdin)["DB_URL"]).password)')"
+          test -n "$PGPASSWORD"
+          psql -X -h 127.0.0.1 -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 \
+            -c 'show server_version' \
+            -f v4/supabase/migrations/20261215220300_tenant_contacts.sql \
+            -f v4/supabase/migrations/20261226000100_membership_guards.sql \
+            -f v4/supabase/tests/tenant_contacts.psql
+          psql -X -h 127.0.0.1 -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
+      - name: Live local Auth, PostgREST, membership revocation and concurrent assignment
+        run: |
+          cd "$RUNNER_TEMP/gc-local"
+          node --test v4/supabase/tests/local-integration.mjs
+      - name: Remove disposable stack
+        if: always()
+        run: |
+          cd "$RUNNER_TEMP/gc-local"
+          if [ -f supabase/config.toml ]; then ./bin/supabase stop --no-backup; fi
