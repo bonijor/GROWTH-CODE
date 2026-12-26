@@ -5,10 +5,12 @@ export const roles = Object.freeze({
   advisor: Object.freeze(["read", "write"]),
   administrative: Object.freeze(["read"]),
 });
-const identifier = value => typeof value === "string" && value.trim().length > 0;
+export const identifier = value =>
+  typeof value === "string" && value.length > 0 && value === value.trim();
+export const isRole = value => typeof value === "string" && Object.hasOwn(roles, value);
 export function can(actor, action, record) {
   if (!identifier(actor?.id) || !identifier(actor?.tenantId) || !identifier(record?.tenantId) || actor.tenantId !== record.tenantId || actor.active !== true) return false;
-  if (typeof actor.role !== "string" || !Object.hasOwn(roles, actor.role)) return false;
+  if (!isRole(actor.role)) return false;
   if (actor.role === "advisor" && actor.id !== record.ownerId) return false;
   return roles[actor.role].includes(action);
 }

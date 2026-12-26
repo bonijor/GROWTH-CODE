@@ -36,3 +36,35 @@ test('invalid tenant does not query', async () => {
 test('database failure is fail closed', async () => assert.deepEqual(await resolveActor(mock({ dbError: { message: 'private' } }), tenant), { ok: false, reason: 'unavailable' }));
 test('auth provider failure is fail closed', async () => assert.deepEqual(await resolveActor(mock({ auth: { error: { status: 503 } } }), tenant), { ok: false, reason: 'unavailable' }));
 test('exception is fail closed', async () => assert.deepEqual(await resolveActor({ auth: { getUser: async () => { throw Error('private'); } } }, tenant), { ok: false, reason: 'unavailable' }));
+
+test('missing session is denied and never starts a membership lookup', async () => {
+  for (const error of [{ name: 'AuthSessionMissingError', status: 400 }, { status: 403 }]) {
+    const client = mock({ auth: { error } });
+    assert.deepEqual(await resolveActor(client, tenant), { ok: false, reason: 'denied' });
+    assert.deepEqual(client.calls, []);
+  }
+});
+test('requires explicit non-anonymous identity and valid user id before lookup', async () => {
+  for (const fields of [{ is_anonymous: undefined }, { is_anonymous: 'false' }, { id: 'bad' }]) {
+    const client = mock({ auth: { data: { user: { ...user, ...fields } } } });
+    assert.deepEqual(await resolveActor(client, tenant), { ok: false, reason: 'denied' });
+    assert.deepEqual(client.calls, []);
+  }
+});
+test('successive requests recheck membership and do not retain an old role', async () => {
+  const row = { ...membership, role: 'admin' };
+  const client = mock({ row });
+  assert.equal((await resolveActor(client, tenant)).actor.role, 'admin');
+  row.role = 'administrative';
+  assert.equal((await resolveActor(client, tenant)).actor.role, 'administrative');
+  row.active = false;
+  assert.deepEqual(await resolveActor(client, tenant), { ok: false, reason: 'denied' });
+  assert.equal(client.calls.filter(([key]) => key === 'table').length, 3);
+});
+test('database exceptions and ambiguous results do not disclose provider detail', async () => {
+  const client = mock();
+  client.from = () => { throw Error('private'); };
+  for (const provider of [client, mock({ row: membership, dbError: { code: 'PGRST116' } })]) {
+    assert.deepEqual(await resolveActor(provider, tenant), { ok: false, reason: 'unavailable' });
+  }
+});
