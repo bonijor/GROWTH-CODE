@@ -34,16 +34,16 @@ conceptual. A private trigger checks new assignments under the table owner
 and locks the target membership for the transaction. Deactivation preserves
 history. Authorized supervisors and admins can reassign existing contacts.
 
-### SQL verification on the isolated review branch
+### SQL verification in development
 
 [GitHub Actions run 51958710619](https://github.com/bonijor/GROWTH-CODE/actions/runs/51958710619)
 passed on commit `8c13ece` on 2026-12-26 using a fresh local Supabase
 stack and PostgreSQL 17.6. Both migrations, the SQL fixture and rollback
 check, 47 Node tests and the separate live local Auth/PostgREST tests passed.
-That run covered deactivation before assignment. The next revision also
-checks the reverse order and private schema exposure. Check the run on the
-exact revision under review. This workflow runs only on pushes to
-`fix/pr1-v4-tenant-guards`. It does not validate the original PR branch.
+[Run 51959038988](https://github.com/bonijor/GROWTH-CODE/actions/runs/51959038988)
+also passed on `2f67502`, including both transaction orders and the private
+schema check. The workflow runs on pushes to `fix/pr1-v4-tenant-guards`
+and `develop/v4-foundation`. Check the run for the exact revision under review.
 
 On a clean local instance, confirm the database and local port before using
 the following commands as database administrator. Run from repository root.
