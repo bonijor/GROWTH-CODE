@@ -75,3 +75,16 @@ La creación de cuentas nuevas de QA fue rechazada por el portal; existen
 cuentas de comprador/vendedor de prueba pero no se han usado sus credenciales.
 Rollback: revertir commit en rama aislada y descartar stack local. Ningún
 cambio a main, producción, credenciales productivas ni demo pública.
+
+### Preparación de cuentas QA (iteración 3)
+El portal de Mercado Pago genera el correo de cada comprador de prueba, y su
+edición solo permite cambiar la etiqueta y sumar saldo ficticio. No cambiar
+el correo de la cuenta principal. Usar exactamente el correo QA generado en
+`GC_MP_TEST_BUYER_EMAIL`, sin incluirlo en Git. El vendedor de prueba existente
+se reserva para Connect; no reutilizarlo como Billing sin verificar el
+collector y aplicación correspondientes. La segunda cuenta de comercio
+sigue pendiente. Ejecutar `node --env-file=/ruta/privada/mp-qa.env v4/core/mp-qa-preflight.mjs`
+para comprobar configuración sin red ni credenciales. Un resultado favorable
+no implica que estén habilitados los cobros o que el proveedor haya autenticado.
+CI concede SET del rol sandbox únicamente a postgres del stack descartable,
+no a usuarios de Supabase ni mediante migración; el stack se elimina al final.

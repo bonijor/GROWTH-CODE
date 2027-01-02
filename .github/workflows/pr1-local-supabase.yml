@@ -55,6 +55,7 @@ jobs:
             -f v4/supabase/migrations/20270101000400_commercial_control.sql \
             -f v4/supabase/migrations/20270101000500_payments_foundation.sql \
             -f v4/supabase/migrations/20270101000600_mp_sandbox.sql \
+            -c 'grant gc_payment_sandbox_api to postgres with set true' \
             -f v4/supabase/tests/mp-sandbox.psql \
             -f v4/supabase/tests/payments.psql \
             -f v4/supabase/tests/tenant_contacts.psql \

@@ -1,11 +1,11 @@
-import {uuid,seller,oauthStart,stateHash,seal,unseal,testGrant,checkoutUrl,inspectOrder,inspectSubscription,inspectRecurringPayment,verifyWebhook,orderPayload,subscriptionPayload} from '../core/mp-sandbox.mjs';
+import {uuid,seller,testEmail,oauthStart,stateHash,seal,unseal,testGrant,checkoutUrl,inspectOrder,inspectSubscription,inspectRecurringPayment,verifyWebhook,orderPayload,subscriptionPayload} from '../core/mp-sandbox.mjs';
 const ensure=(ok,code)=>{if(!ok)throw Error(code)};
 const aad=(tenant,id)=>'mp-sandbox:'+tenant+':'+id;
 const safe=row=>({mode:'sandbox',id:row.intent_id,state:row.attempt_state,status:row.provider_status,checkoutUrl:row.checkout_url});
 const normalized=row=>({id:row.intent_id,circuit:row.circuit,kind:row.kind,amount_minor:Number(row.amount_minor),currency:row.currency,concept:row.concept});
 export function sandboxService({store,provider,config,key}){
  ensure(Buffer.isBuffer(key)&&key.length===32,'invalid_key');
- ensure(config.mode==='test'&&config.payer?.endsWith('@testuser.com')&&seller(config.platform.clientId)&&seller(config.merchant.clientId)&&config.platform.clientId!==config.merchant.clientId,'invalid_sandbox_config');
+ ensure(config.mode==='test'&&testEmail(config.payer)&&seller(config.platform.clientId)&&seller(config.merchant.clientId)&&config.platform.clientId!==config.merchant.clientId,'invalid_sandbox_config');
  // Direct Billing credential comes only from test dashboard, configured manually by
  // operator in restricted environment. For external calls we additionally require
  // a verified sandbox grant; legacy TEST prefix is acceptable, APP_USR alone is not.

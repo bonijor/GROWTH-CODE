@@ -3,7 +3,7 @@ import {createCipheriv,createDecipheriv,randomBytes,createHash,createHmac,timing
 import {oauthTestChallenge} from './payments.mjs';
 export const uuid=v=>typeof v==='string'&&/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(v);
 export const seller=v=>typeof v==='string'&&/^\d{1,20}$/.test(v);
-const testEmail=v=>typeof v==='string'&&/^test_user_[a-z0-9]+@testuser\.com$/i.test(v);
+export const testEmail=v=>typeof v==='string'&&/^test_user_[a-z0-9]+@testuser\.com$/i.test(v);
 const money=n=>Number.isSafeInteger(n)&&n>0&&n<=1e12;
 export const fmt=n=>{if(!money(n))throw Error('invalid_amount');return `${Math.floor(n/100)}.${String(n%100).padStart(2,'0')}`};
 const sameAmount=(s,n)=>typeof s==='string'&&/^\d+(\.\d{1,2})?$/.test(s)&&Number(s)*100<=1e12+1&&Math.abs(Number(s)*100-n)<1e-5;
