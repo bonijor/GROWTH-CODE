@@ -1,7 +1,7 @@
 name: PR 1 local Supabase validation
 on:
   push:
-    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation, feat/v4-protected-crm-arm]
+    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation, feat/v4-protected-crm-arm, fix/v4-arm-payload-validation]
 permissions:
   contents: read
 jobs:

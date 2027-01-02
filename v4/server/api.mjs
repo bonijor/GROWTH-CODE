@@ -4,6 +4,7 @@ import { resolveActor } from '../core/session.mjs';
 import { transition } from '../core/crm.mjs';
 import { evaluateAgentAction } from '../core/arm.mjs';
 import { can } from '../core/policy.mjs';
+import { validApprovalParameters } from '../core/arm-payload.mjs';
 
 class Failure extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -104,6 +105,7 @@ async function route(db, actor, method, id, child, requestId, body) {
     check(uuid(body.agentId) && object(body.parameters) && Object.keys(body.parameters).length && typeof body.action==='string');
     check(body.version===deal.version,409,'stale_version');
     await checkAgent(actor,body.agentId,body.action);
+    check(validApprovalParameters(body.action,body.parameters),422,'invalid_parameters');
     return first(`insert into gc_private.requests(tenant_id,deal_id,version,agent_id,requester,action,parameters)
       values($1,$2,$3,$4,$5,$6,$7) returning *`,[...path,deal.version,body.agentId,u,body.action,body.parameters]);
   }
@@ -116,6 +118,7 @@ async function route(db, actor, method, id, child, requestId, body) {
   permit(r.requester!==u);
   check(r.valid && r.version===deal.version,409,'expired_or_stale');
   if (body.decision==='approved') {
+    check(validApprovalParameters(r.action,r.parameters),422,'invalid_parameters');
     const member=await first('select gc_private.lock_member($1,$2) as role',[t,r.requester]);
     await checkAgent({tenantId:t,id:r.requester,role:member.role,active:true},r.agent_id,r.action);
   }
