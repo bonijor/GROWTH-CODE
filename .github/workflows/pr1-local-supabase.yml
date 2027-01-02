@@ -1,7 +1,7 @@
 name: PR 1 local Supabase validation
 on:
   push:
-    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation, feat/v4-protected-crm-arm, fix/v4-arm-payload-validation, feat/v4-workspace-control-plane]
+    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation, feat/v4-protected-crm-arm, fix/v4-arm-payload-validation, feat/v4-workspace-control-plane, feat/v4-workspace-onboarding]
 permissions:
   contents: read
 jobs:
@@ -50,6 +50,8 @@ jobs:
             -f v4/supabase/migrations/20261226000100_membership_guards.sql \
             -f v4/supabase/migrations/20261226000200_crm_arm.sql \
             -f v4/supabase/migrations/20270101000100_workspaces.sql \
+            -f v4/supabase/migrations/20270101000200_workspace_onboarding.sql \
+            -f v4/supabase/migrations/20270101000300_workspace_profiles.sql \
             -f v4/supabase/tests/tenant_contacts.psql \
             -f v4/supabase/tests/workspaces.psql
           psql -X -h 127.0.0.1 -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
@@ -63,7 +65,7 @@ jobs:
           cd "$RUNNER_TEMP/gc-local"
           if [ -f supabase/config.toml ]; then ./bin/supabase stop --no-backup; fi
   workspace-preview:
-    if: github.ref == 'refs/heads/feat/v4-workspace-control-plane'
+    if: github.ref == 'refs/heads/feat/v4-workspace-control-plane' || github.ref == 'refs/heads/feat/v4-workspace-onboarding'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:

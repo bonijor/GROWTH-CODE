@@ -29,7 +29,7 @@ async function json(req) {
   catch { throw new Failure(400,'invalid_json'); }
 }
 
-async function transact(pool, actor, operation) {
+async function transact(pool, actor, write, operation) {
   const db=await pool.connect();
   let discard=false;
   try {
@@ -37,6 +37,8 @@ async function transact(pool, actor, operation) {
     await db.query('set local role gc_api');
     await db.query("set local statement_timeout='5s'");
     const {tenantId:t,id:u,role}=actor;
+    const {rows:[permission]}=await db.query('select gc_private.lock_crm_permission($1,$2,$3) as allowed',[t,role,write]);
+    check(permission.allowed,403,'denied');
     const {rows:[member]}=await db.query('select gc_private.lock_member($1,$2) as role',[t,u]);
     check(member.role===role,403,'denied');
     await db.query("select set_config('gc.tenant',$1,true),set_config('gc.actor',$2,true),set_config('gc.role',$3,true)",[t,u,role]);
@@ -120,6 +122,8 @@ async function route(db, actor, method, id, child, requestId, body) {
   if (body.decision==='approved') {
     check(validApprovalParameters(r.action,r.parameters),422,'invalid_parameters');
     const member=await first('select gc_private.lock_member($1,$2) as role',[t,r.requester]);
+    const policy=await first('select gc_private.lock_crm_permission($1,$2,true) as allowed',[t,member.role]);
+    permit(policy.allowed);
     await checkAgent({tenantId:t,id:r.requester,role:member.role,active:true},r.agent_id,r.action);
   }
   return first('insert into gc_private.decisions(tenant_id,request_id,reviewer,decision) values($1,$2,$3,$4) returning *',[t,requestId,u,body.decision]);
@@ -149,7 +153,7 @@ export function server({pool,url,key}) {
       const identity=await resolveActor({auth:{getUser:async()=>auth},from:client.from.bind(client)},tenant);
       if (!identity.ok) throw new Failure(identity.reason==='denied'?403:503,identity.reason);
       const body=req.method==='POST'?await json(req):null;
-      const data=await transact(pool,identity.actor,db=>route(db,identity.actor,req.method,id,child,requestId,body));
+      const data=await transact(pool,identity.actor,req.method==='POST',db=>route(db,identity.actor,req.method,id,child,requestId,body));
       send(req.method==='POST' && (!id || (child==='approvals' && !requestId))?201:200,data);
     } catch(e) {
       if (e instanceof Failure) return send(e.status,{error:e.message});

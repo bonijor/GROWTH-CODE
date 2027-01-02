@@ -91,6 +91,34 @@ export async function testRoutes({t,db,config,one,two,guest,a,b}) {
     assert.equal(approved.status,'approved');
     assert.deepEqual(approved.parameters,ask.parameters);
     await decide(two,await call(one,requests,201,ask),200,'rejected');
+    // Configured tenant: role restrictions and module enablement must gate
+    // both HTTP routes and the PostgREST contacts Data API.
+    await db.query("insert into public.gc_workspace_settings(tenant_id,business_type,brand_color,max_users,modules) values($1,'retail','#0066FF',10,array['crm','tasks'])",[a]);
+    const pending=await call(one,requests,201,ask);
+    const profile=(user,role,read,write,version)=>user.client.rpc('gc_set_workspace_profile',
+      {p_tenant:a,p_role:role,p_read:read,p_write:write,p_version:version});
+    assert.equal((await profile(one,'advisor',true,false,0)).error?.code,'42501');
+    assert.equal((await profile(two,'administrative',true,true,0)).error?.code,'22023');
+    assert.equal((await profile(two,'advisor',true,false,0)).error?.message,undefined);
+    assert.equal((await profile(two,'advisor',true,true,0)).error?.code,'40001');
+    await call(one,url,200);
+    await call(one,root,403,{title:'Denied by profile'});
+    await call(one,requests,403,ask);
+    await decide(two,pending,403);
+    const contactWrite=await one.client.from('gc_contacts').insert({tenant_id:a,owner_id:one.id,name:'Denied by profile'});
+    assert.equal(contactWrite.error?.code,'42501');
+    assert.equal((await one.client.from('gc_contacts').select('name').eq('tenant_id',a)).data.length,1);
+    assert.equal((await profile(two,'advisor',false,false,1)).error?.message,undefined);
+    await call(one,url,403);
+    assert.deepEqual((await one.client.from('gc_contacts').select('name').eq('tenant_id',a)).data,[]);
+    assert.equal((await profile(two,'advisor',true,true,2)).error?.message,undefined);
+    await call(one,url,200);
+    await db.query("update public.gc_workspace_settings set modules=array['tasks'] where tenant_id=$1",[a]);
+    await call(one,url,403);
+    await call(two,root,403,{title:'Disabled module'});
+    assert.deepEqual((await two.client.from('gc_contacts').select('name').eq('tenant_id',a)).data,[]);
+    await db.query("update public.gc_workspace_settings set modules=array['crm','tasks'] where tenant_id=$1",[a]);
+    await call(one,url,200);
     const expired=await call(one,requests,201,ask);
     await db.query("update gc_private.requests set expires_at=now()-interval '1 hour' where id=$1",[expired.id]);
     await decide(two,expired,409);
