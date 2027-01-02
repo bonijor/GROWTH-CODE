@@ -49,3 +49,57 @@ test('real Supabase store: tenant scope, OAuth replay, concurrent reserve, verif
  const d=await pool.query("select count(*)::int n from gc_private.mp_sandbox_deliveries where circuit='merchant' and request_id=$1",[request]);assert.equal(d.rows[0].n,1);
  const token=await pool.query('select grant_ciphertext from gc_private.mp_test_sellers where tenant_id=$1',[tenant]);assert.ok(!token.rows[0].grant_ciphertext.includes('test-fixture-access'));
 });
+
+import {QA,SCENARIOS,qaConfig,qaFixtureProvider,connectQA,runQAScenario} from '../../testing/mp-qa-fixtures.mjs';
+test('five requested QA payments on real local Supabase, isolated merchants and Billing',async t=>{
+ const pool=new pg.Pool({connectionString:cfg.DB_URL,max:4});t.after(()=>pool.end());
+ const users={staff:randomUUID(),a:randomUUID(),b:randomUUID()},tenants={},intents={},db=await pool.connect();
+ try{
+  await db.query('begin');
+  for(const id of Object.values(users))await db.query('insert into auth.users(id,email) values($1,$2)',[id,id+'@example.invalid']);
+  await db.query("insert into gc_private.platform_staff(user_id,role) values($1,'platform_admin')",[users.staff]);
+  await db.query('set local role authenticated');
+  const claims=async id=>db.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:id,role:'authenticated',is_anonymous:false})]);
+  await claims(users.staff);
+  for(const k of ['a','b'])tenants[k]=(await db.query("select (public.gc_platform_save_workspace(null,null,$1,'retail','#0066FF',4,array['crm'])).tenant_id id",['QA Payments '+k])).rows[0].id;
+  const plan='qa-payments-'+randomUUID().slice(0,8);
+  await db.query("select public.gc_publish_commercial_plan($1,0,'Pack mensual QA','ARS',50000,4,array['crm'])",[plan]);
+  await db.query("select public.gc_set_workspace_license($1,0,1,$2,1,'draft',50000,null)",[tenants.a,plan]);
+  intents.subscription=(await db.query("select public.gc_payment_test_create($1,'platform','subscription',null,null,null,'2027-01-01',null) v",[tenants.a])).rows[0].v;
+  await db.query('reset role');
+  for(const k of ['a','b'])await db.query("insert into public.gc_memberships(tenant_id,user_id,role) values($1,$2,'admin')",[tenants[k],users[k]]);
+  await db.query('set local role authenticated');
+  for(const k of ['a','b']){
+   await claims(users[k]);await db.query('select public.gc_payment_test_connect($1,true,0)',[tenants[k]]);
+   for(const s of SCENARIOS.filter(s=>s.tenant===k&&s.circuit==='merchant'))
+    intents[s.key]=(await db.query("select public.gc_payment_test_create($1,'merchant',$2,$3,$4,$5,null,null) v",[tenants[k],s.kind,'QA-'+s.key,s.concept,s.amount])).rows[0].v;
+  }
+  await db.query('commit');
+ }catch(e){await db.query('rollback');throw e}finally{db.release()}
+ const config=qaConfig(),fixture=qaFixtureProvider(config),service=sandboxService({store:sandboxStore(pool),provider:fixture.provider,config,key:randomBytes(32)});
+ await connectQA(service,users.a,tenants.a,'a');await connectQA(service,users.b,tenants.b,'b');
+ await assert.rejects(()=>service.start(users.a,tenants.b,intents.service.id));
+ await assert.rejects(()=>service.start(users.a,tenants.a,intents.subscription.id));
+ const results={};
+ for(const scenario of SCENARIOS){
+  const id=intents[scenario.key].id,tenant=tenants[scenario.tenant],actor=scenario.circuit==='platform'?users.staff:users[scenario.tenant];
+  assert.equal(Number(intents[scenario.key].amount_minor),scenario.amount);
+  results[scenario.key]=await runQAScenario({scenario,service,fixture,config,actor,tenant,intentId:id});
+  if(scenario.circuit==='merchant'){
+   const other=scenario.tenant==='a'?'b':'a';
+   await assert.rejects(()=>service.read(users[other],tenant,id));
+   const row=(await pool.query('select count(*)::int n from gc_private.mp_sandbox_deliveries where circuit=$1 and request_id=$2',['merchant',results[scenario.key].request])).rows[0];
+   assert.equal(row.n,1);
+  }
+ }
+ const payment=(await pool.query('select provider_status,intent_id from gc_private.mp_sandbox_recurring_payments where provider_id=$1',[results.subscription.paymentId])).rows[0];
+ assert.equal(payment.provider_status,'approved');assert.equal(payment.intent_id,intents.subscription.id);
+ const expected=new Map(SCENARIOS.map(s=>[intents[s.key].id,s]));
+ const attempts=(await pool.query('select intent_id,circuit,seller_id,amount_minor,provider_status from gc_private.mp_sandbox_attempts where intent_id=any($1::uuid[])',[[...expected.keys()]])).rows;
+ assert.equal(attempts.length,5);
+ for(const row of attempts){const s=expected.get(row.intent_id);assert.equal(Number(row.amount_minor),s.amount);assert.equal(row.circuit,s.circuit);assert.equal(row.seller_id,s.circuit==='platform'?QA.billing:QA[s.tenant]);assert.equal(row.provider_status,results[s.key].status)}
+ const ledger=(await pool.query('select status from gc_private.payment_test_intents where id=any($1::uuid[])',[[...expected.keys()]])).rows;
+ assert.equal(ledger.length,5);assert.ok(ledger.every(r=>r.status==='pending'));
+ const lic=(await pool.query('select status from gc_private.workspace_licenses where tenant_id=$1',[tenants.a])).rows[0];assert.equal(lic.status,'draft');
+ assert.equal([...fixture.posts.values()].reduce((a,b)=>a+b,0),5);
+});

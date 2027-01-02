@@ -88,3 +88,25 @@ para comprobar configuración sin red ni credenciales. Un resultado favorable
 no implica que estén habilitados los cobros o que el proveedor haya autenticado.
 CI concede SET del rol sandbox únicamente a postgres del stack descartable,
 no a usuarios de Supabase ni mediante migración; el stack se elimina al final.
+
+### Iteración 4: cinco cobros sintéticos reproducibles
+`node --test v4/core/mp-qa-scenarios.test.mjs` ejecuta cinco casos sin red.
+La misma matriz usa el store de Supabase local en CI
+(`v4/supabase/tests/mp-sandbox-integration.mjs`). Se inyecta un proveedor
+ficticio a través del adaptador HTTP real; no usa credenciales ni servicios
+externos. El receptor de Billing es independiente del vendedor A y B.
+
+| Escenario QA | ARS | Circuito | Resultado esperado |
+| --- | ---: | --- | --- |
+| Producto | 100 | Comercio A | approved |
+| Servicio | 250 | Comercio B | approved |
+| Pack mensual | 500 | Billing | authorized; pago recurrente aprobado separado |
+| Rechazo | 150 | Comercio B | failed / rejected_by_issuer |
+| Doble solicitud | 100 | Comercio A | approved; un POST y una entrega |
+
+Cada caso exige importe exacto y destinatario correcto; rechaza webhooks
+cruzados y repeticiones. La licencia y el ledger de simulación no pasan
+a activos/pagados por esta prueba. Los $500 no constituyen un plan comercial
+definitivo. Verificación externa con cuentas y credenciales reales de
+sandbox sigue pendiente; no confundir fixture con transacción Mercado Pago.
+Fuente de estados: https://www.mercadopago.com.ar/developers/es/docs/checkout-pro-orders/payment-management/status/order-status
