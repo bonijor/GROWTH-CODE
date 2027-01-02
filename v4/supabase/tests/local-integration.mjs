@@ -165,6 +165,70 @@ test('real local Auth and RLS', { timeout: 90000 }, async t => {
     assert.equal((await resolveActor(owner.client,tenant)).actor.role,'admin');
   });
 
+  await t.test('commercial plans, immutable revisions, contracted seats and currency-isolated metrics', async () => {
+    const operator=await signIn(), support=await signIn();
+    await db.query("insert into gc_private.platform_staff(user_id,role) values($1,'platform_admin'),($2,'platform_support')",[operator.id,support.id]);
+    const rpc=(user,name,params={})=>user.client.rpc(name,params);
+    const core={p_code:'sample-ars',p_version:0,p_name:'Synthetic Commerce',p_currency:'ARS',
+      p_monthly_minor:1500000,p_max_users:3,p_modules:['crm','tasks','reports']};
+    assert.equal((await rpc(two,'gc_publish_commercial_plan',core)).error?.code,'42501');
+    assert.equal((await rpc(support,'gc_platform_commercial_overview')).error?.code,'42501');
+    assert.equal((await rpc(guest,'gc_platform_commercial_overview')).error?.code,'42501');
+    const published=await rpc(operator,'gc_publish_commercial_plan',core);
+    assert.equal(published.error?.message,undefined);
+    assert.equal(published.data.version,1);
+    const clash=await rpc(operator,'gc_publish_commercial_plan',core);
+    assert.equal(clash.status,409,JSON.stringify(clash.error));
+    const usd=await rpc(operator,'gc_publish_commercial_plan',{...core,p_code:'sample-usd',p_currency:'USD',p_monthly_minor:4500,p_max_users:7});
+    assert.equal(usd.error?.message,undefined);
+    async function create(name) {
+      const response=await operator.client.rpc('gc_platform_save_workspace',{p_tenant:null,p_version:null,p_name:name,
+        p_business_type:'retail',p_brand_color:'#0066FF',p_max_users:8,p_modules:['crm','tasks']}).single();
+      assert.equal(response.error?.message,undefined);return response.data.tenant_id;
+    }
+    const first=await create('Synthetic ARS'),second=await create('Synthetic USD');
+    await db.query("insert into public.gc_memberships(tenant_id,user_id,role) values($1,$2,'admin'),($1,$3,'advisor')",[first,two.id,one.id]);
+    const license={p_tenant:first,p_version:0,p_workspace_version:1,p_plan_code:'sample-ars',p_plan_version:1,
+      p_status:'active',p_monthly_minor:1400000,p_estimated_cost_minor:400000};
+    assert.equal((await rpc(two,'gc_set_workspace_license',license)).error?.code,'42501');
+    const active=await rpc(operator,'gc_set_workspace_license',license);
+    assert.equal(active.error?.message,undefined);assert.equal(active.data.workspace_version,2);
+    const config=await db.query('select max_users,modules from public.gc_workspace_settings where tenant_id=$1',[first]);
+    assert.deepEqual(config.rows[0],{max_users:3,modules:['crm','tasks','reports']});
+    const manual=await operator.client.rpc('gc_platform_save_workspace',{p_tenant:first,p_version:2,p_name:'Synthetic ARS',
+      p_business_type:'retail',p_brand_color:'#0066FF',p_max_users:4,p_modules:['crm','tasks','reports']}).single();
+    assert.equal(manual.error?.code,'23514');
+    const revised=await rpc(operator,'gc_publish_commercial_plan',{...core,p_version:1,p_monthly_minor:2000000,p_max_users:1});
+    assert.equal(revised.error?.message,undefined);assert.equal(revised.data.version,2);
+    const rejected=await rpc(operator,'gc_set_workspace_license',{...license,p_version:1,p_workspace_version:2,p_plan_version:2});
+    assert.equal(rejected.error?.code,'23514');
+    const stale=await rpc(operator,'gc_set_workspace_license',{...license,p_workspace_version:2});
+    assert.equal(stale.status,409,JSON.stringify(stale.error));
+    const other=await rpc(operator,'gc_set_workspace_license',{...license,p_tenant:second,p_plan_code:'sample-usd',
+      p_monthly_minor:null,p_estimated_cost_minor:null});
+    assert.equal(other.error?.message,undefined);
+    const overview=await rpc(operator,'gc_platform_commercial_overview');
+    assert.equal(overview.error?.message,undefined);
+    assert.deepEqual(overview.data.totals,[
+      {currency:'ARS',active_contracts:1,mrr_minor:'1400000',known_cost_contracts:1,estimated_cost_minor:'400000',estimated_margin_minor:'1000000'},
+      {currency:'USD',active_contracts:1,mrr_minor:'4500',known_cost_contracts:0,estimated_cost_minor:null,estimated_margin_minor:null}]);
+    const tenant=overview.data.workspaces.find(x=>x.tenant_id===first);
+    assert.equal(tenant.plan_version,1);assert.equal(tenant.license_version,1);
+    assert.equal(tenant.active_users,2);assert.equal(tenant.max_users,3);
+    assert.equal(tenant.monthly_minor,1400000);
+    assert.equal(overview.data.plans.filter(x=>x.code==='sample-ars').length,2);
+    assert.equal((await rpc(two,'gc_platform_commercial_overview')).error?.code,'42501');
+    const paused=await rpc(operator,'gc_set_workspace_license',{...license,p_version:1,p_workspace_version:2,p_status:'paused'});
+    assert.equal(paused.error?.message,undefined);
+    const after=await rpc(operator,'gc_platform_commercial_overview');
+    assert.deepEqual(after.data.totals.map(x=>x.currency),['USD']);
+    assert.equal(after.data.workspaces.find(x=>x.tenant_id===first).max_users,3);
+    const audit=await db.query('select count(*)::int n from gc_private.license_events where tenant_id=$1',[first]);
+    assert.equal(audit.rows[0].n,2);
+    await db.query('update gc_private.platform_staff set active=false where user_id=$1',[operator.id]);
+    assert.equal((await rpc(operator,'gc_platform_commercial_overview')).error?.code,'42501');
+  });
+
   await t.test('HTTP persistence and approvals', async t => {
     await testRoutes({t,db,config,one,two,guest,a,b});
   });
