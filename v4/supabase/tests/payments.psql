@@ -1,0 +1,91 @@
+\set ON_ERROR_STOP on
+begin;
+insert into auth.users(id,email) values
+('40000000-0000-4000-8000-000000000001','payments-platform@example.invalid'),
+('40000000-0000-4000-8000-000000000002','payments-merchant@example.invalid'),
+('40000000-0000-4000-8000-000000000003','payments-other@example.invalid'),
+('40000000-0000-4000-8000-000000000004','payments-support@example.invalid');
+insert into gc_private.platform_staff(user_id,role) values
+('40000000-0000-4000-8000-000000000001','platform_admin'),
+('40000000-0000-4000-8000-000000000004','platform_support');
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"40000000-0000-4000-8000-000000000001","role":"authenticated","is_anonymous":false}',true);
+select (public.gc_platform_save_workspace(null,null,'Payments A','retail','#0066FF',5,array['crm'])).tenant_id as a \gset
+select (public.gc_platform_save_workspace(null,null,'Payments B','services','#0066FF',5,array['crm'])).tenant_id as b \gset
+select set_config('gc.pay_a', :'a',true),set_config('gc.pay_b', :'b',true);
+select public.gc_publish_commercial_plan('payments-test',0,'Plan test','ARS',150000,5,array['crm']);
+select public.gc_set_workspace_license(:'a',0,1,'payments-test',1,'draft',125050,null);
+select public.gc_payment_test_create(:'a','platform','subscription',null,null,null,'2027-01-01',null) as result \gset
+select set_config('gc.pay_id', (:'result'::jsonb->>'id'),true);
+do $$ declare a uuid:=current_setting('gc.pay_a')::uuid; id uuid:=current_setting('gc.pay_id')::uuid; r jsonb; begin
+  r:=public.gc_payment_test_create(a,'platform','subscription',null,null,null,'2027-01-01',null);
+  if r->>'id'<>id::text or r->>'amount_minor'<>'125050' or r->>'plan_version'<>'1' then raise exception 'Snapshot or replay wrong'; end if;
+  perform public.gc_publish_commercial_plan('payments-test',1,'New rate','ARS',200000,5,array['crm']);
+  r:=public.gc_payment_test_create(a,'platform','subscription',null,null,null,'2027-01-01',null);
+  if r->>'amount_minor'<>'125050' then raise exception 'Snapshot changed'; end if;
+  perform public.gc_payment_test_simulate(a,'platform',id,1,'approved');
+  begin perform public.gc_payment_test_simulate(a,'platform',id,1,'rejected'); raise exception 'Replay accepted';
+    exception when sqlstate 'PT409' then null; end;
+  begin perform public.gc_payment_test_list(a,'merchant'); raise exception 'Platform accessed merchant';
+    exception when insufficient_privilege then null; end;
+  begin perform public.gc_payment_test_create(a,'platform','subscription',null,null,1,'2027-02-01',null); raise exception 'Caller injected subscription price';
+    exception when invalid_parameter_value then null; end;
+end $$;
+reset role;
+insert into public.gc_memberships(tenant_id,user_id,role) values
+(:'a','40000000-0000-4000-8000-000000000002','admin'),
+(:'b','40000000-0000-4000-8000-000000000003','admin');
+insert into gc_private.deals(tenant_id,id,owner_id,title) values
+(:'b','40000000-0000-4000-8000-000000000010','40000000-0000-4000-8000-000000000003','Other tenant deal');
+do $$ begin
+ if (select status from gc_private.workspace_licenses where tenant_id=current_setting('gc.pay_a')::uuid)<>'draft' then raise exception 'Simulation activated license'; end if;
+end $$;
+set local role authenticated;
+select set_config('request.jwt.claims','{"sub":"40000000-0000-4000-8000-000000000002","role":"authenticated","is_anonymous":false}',true);
+do $$ declare a uuid:=current_setting('gc.pay_a')::uuid; b uuid:=current_setting('gc.pay_b')::uuid; r jsonb; id uuid; begin
+  begin perform public.gc_payment_test_create(a,'merchant','order','order-1','Service',50000,null,null); raise exception 'Not connected';
+    exception when invalid_parameter_value then null; end;
+  perform public.gc_payment_test_connect(a,true,0);
+  begin perform public.gc_payment_test_connect(a,false,0); raise exception 'Stale connection accepted';
+    exception when sqlstate 'PT409' then null; end;
+  begin perform public.gc_payment_test_create(a,'merchant','order','other-deal','Service',50000,null,'40000000-0000-4000-8000-000000000010'); raise exception 'Cross tenant deal accepted';
+    exception when insufficient_privilege then null; end;
+  r:=public.gc_payment_test_create(a,'merchant','order','order-1','Service',50000,null,null);
+  id:=(r->>'id')::uuid;
+  r:=public.gc_payment_test_create(a,'merchant','order','order-1','Service',50000,null,null);
+  if r->>'id'<>id::text then raise exception 'Duplicate intent'; end if;
+  begin perform public.gc_payment_test_create(a,'merchant','order','order-1','Service',51000,null,null); raise exception 'Changed amount accepted';
+    exception when sqlstate 'PT409' then null; end;
+  perform public.gc_payment_test_simulate(a,'merchant',id,1,'approved');
+  perform public.gc_payment_test_simulate(a,'merchant',id,2,'refunded');
+  begin perform public.gc_payment_test_simulate(a,'merchant',id,3,'approved'); raise exception 'Reapproved refund';
+    exception when invalid_parameter_value then null; end;
+  if jsonb_array_length(public.gc_payment_test_list(a,'merchant')->'intents')<>1 then raise exception 'Duplicate or mixed intent'; end if;
+  begin perform public.gc_payment_test_list(b,'merchant'); raise exception 'Cross tenant read';
+    exception when insufficient_privilege then null; end;
+  begin perform public.gc_payment_test_list(a,'platform'); raise exception 'Merchant accessed platform';
+    exception when insufficient_privilege then null; end;
+  begin perform public.gc_payment_test_simulate(a,'merchant',current_setting('gc.pay_id')::uuid,2,'refunded'); raise exception 'Merchant changed platform payment';
+    exception when insufficient_privilege then null; end;
+  begin perform 1 from gc_private.payment_test_intents; raise exception 'Direct ledger access';
+    exception when insufficient_privilege then null; end;
+  perform public.gc_payment_test_connect(a,false,1);
+  begin perform public.gc_payment_test_create(a,'merchant','order','order-2','Service',50000,null,null); raise exception 'Disconnected created charge';
+    exception when invalid_parameter_value then null; end;
+end $$;
+select set_config('request.jwt.claims','{"sub":"40000000-0000-4000-8000-000000000004","role":"authenticated","is_anonymous":false}',true);
+do $$ begin
+  begin perform public.gc_payment_test_list(current_setting('gc.pay_a')::uuid,'platform'); raise exception 'Support saw billing';
+    exception when insufficient_privilege then null; end;
+end $$;
+select set_config('request.jwt.claims','{"sub":"40000000-0000-4000-8000-000000000002","role":"authenticated","is_anonymous":true}',true);
+do $$ begin
+  begin perform public.gc_payment_test_list(current_setting('gc.pay_a')::uuid,'merchant'); raise exception 'Anonymous saw billing';
+    exception when insufficient_privilege then null; end;
+end $$;
+reset role;
+do $$ begin
+ if (select count(*) from gc_private.payment_test_intents)<>2 or (select count(*) from gc_private.payment_test_events)<>5
+  or (select count(*) from gc_private.payment_test_connection_events)<>2 then raise exception 'Ledger audit count'; end if;
+end $$;
+rollback;
