@@ -1,0 +1,77 @@
+# Mercado Pago Sandbox V4: Orders, Billing, OAuth y Webhooks
+
+Aplicaciones registradas en el portal: Growth Code Billing (Suscripciones) y
+Growth Code Connect (Checkout Pro, API Orders). Ambas en pestaña Prueba.
+La API Preferences de la base anterior se mantiene exclusivamente como fixture
+histórico; el nuevo backend Connect usa Orders. No copiar credenciales al
+repositorio, chat o logs; no registrar cuentas personales como vendedores de QA.
+
+## Alcance implementado
+- Backend opt-in separado `node v4/server/mp-sandbox-start.mjs`, loopback,
+  Supabase local, sin integración con el proceso de producción. Solo escenarios
+  sintéticos, comprador de prueba y vendedores explícitamente permitidos.
+- Orders usa POST /v1/orders, manual, captura asíncrona, total decimal exacto,
+  referencia e idempotencia UUID, sin comisión ni datos de tarjeta. Retorna URL
+  del proveedor tras verificar id ORDTST, aplicación, vendedor, importe y moneda.
+- Billing usa POST /preapproval status pending, precio contractual ARS, sin
+  tarjeta, un acuerdo por empresa en este laboratorio. No confundir acuerdo
+  autorizado con pago acreditado. No modifica la licencia, los cupos, el CRM,
+  ni la tabla simulada. Pagos recurrentes se guardan por ID de proveedor en
+  registro separado; todavía no se asignan a cada factura/periodo.
+- OAuth: sesión permanente Supabase comprobada por servidor, admin del tenant
+  comprobado por SQL, estado aleatorio con hash y expiración, un solo uso
+  vinculado a usuario/empresa; PKCE S256, intercambio test_token=true,
+  live_mode=false obligatorio, allowlist de vendedores, tokens cifrados AES-GCM
+  con AAD, sin exposición al navegador. Renovación con bloqueo de fila;
+  disconnect es local, no revoca consentimiento ante Mercado Pago. Estado
+  y credenciales no se almacenan en tablas públicas.
+- Webhooks: POST separado por aplicación, firma HMAC y timestamp, rechazo de
+  eventos que no declaran modo prueba, consulta al proveedor con el token del
+  receptor, validación de referencia/importe/moneda/aplicación, deduplicación
+  transaccional de entregas y actualización cronológica. Suscripción y pago
+  se guardan separados; un cobro sin vínculo verificable no se acredita.
+- Un intento reservado antes de llamar al proveedor. Si falla la respuesta o
+  el proceso cae tras un POST, no se crea otro ni se reintenta automáticamente;
+  reconciliación manual de estado incierto antes de desbloquear. Es deliberado
+  para evitar duplicar suscripciones; se requiere futura herramienta de rescate.
+- SQL: rol dedicado nologin, RLS cerrada, funciones privadas y referencia
+  compuesta intent/tenant/circuit. El login de servidor se aprovisiona
+  separadamente con permiso de asumir solo ese rol. Nunca utilizar login
+  postgres en un servicio real. Las tablas `payment_test_*` permanecen
+  simulación; `mp_sandbox_*` guardan evidencia independiente.
+
+## Configuración y límites
+Las variables requeridas se enumeran en el script de inicio. Guardarlas en
+secret manager de un entorno descartable, nunca en el repo. La conexión
+de Auth/DB solo acepta localhost. No activar entorno productivo. La aplicación
+Billing requiere evidencia de credencial sandbox: el script admite token
+legacy TEST-; los nuevos APP_USR no prueban por sí mismos el modo de prueba.
+La provisión segura de esos tokens queda pendiente; **no** sustituir por
+credenciales productivas. Connect requiere OAuth con vendedores de prueba y
+callback HTTPS estático finalizado, PKCE habilitado y secretos de webhook por
+aplicación. No configurar URLs ficticias en el portal. Hace falta un entorno de
+staging descartable y aprobado para callback y webhooks, con HTTPS, limitación
+de tasa, colas, monitoreo y política de rotación/revocación; todavía no existe.
+UI sigue desconectada; los endpoints HTTP son backend de laboratorio. La
+validación estricta de IDs/atributos/respuesta debe contrastarse con respuestas
+reales de sandbox antes de considerarlo una integración operativa.
+
+## Fuentes
+- https://www.mercadopago.com.ar/developers/es/docs/checkout-pro-orders/create-order
+- https://www.mercadopago.com.ar/developers/es/reference/online-payments/checkout-pro/create-order/post
+- https://www.mercadopago.com.ar/developers/es/docs/security/oauth/creation
+- https://www.mercadopago.com.ar/developers/es/reference/authentication/oauth/_oauth_token/post
+- https://www.mercadopago.com.ar/developers/es/docs/checkout-pro-orders/resources/notifications/webhooks
+- https://www.mercadopago.com.ar/developers/es/docs/subscriptions/subscription-notifications
+- https://www.mercadopago.com.ar/developers/es/reference/online-payments/subscriptions/get-preapproval/get
+
+## Pruebas y rollback
+Node: contratos, fixture de transporte, sesión HTTP, PKCE, replay, cifrado,
+verificación de Orders, firmas y pago recurrente; 69 tests locales totales.
+CI: Supabase local, pruebas SQL de permisos/rollback y prueba de store con
+proveedor simulado (DB real, no API Mercado Pago). Smoke tests de UI anteriores.
+Nunca se envían requests al proveedor desde CI ni se efectúa un pago real.
+La creación de cuentas nuevas de QA fue rechazada por el portal; existen
+cuentas de comprador/vendedor de prueba pero no se han usado sus credenciales.
+Rollback: revertir commit en rama aislada y descartar stack local. Ningún
+cambio a main, producción, credenciales productivas ni demo pública.

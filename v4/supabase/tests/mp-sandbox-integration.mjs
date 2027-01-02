@@ -1,0 +1,51 @@
+// Runs only on the disposable CI stack; fake remote transport, actual DB/store.
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
+import {randomUUID,randomBytes,createHmac} from 'node:crypto';
+import pg from 'pg';
+import {sandboxStore} from '../../server/mp-sandbox-store.mjs';
+import {sandboxService} from '../../server/mp-sandbox-service.mjs';
+assert.equal(process.env.GITHUB_ACTIONS,'true');
+const cfg=JSON.parse(execFileSync('supabase',['status','-o','json'],{encoding:'utf8'}));
+assert.equal(new URL(cfg.DB_URL).host,'127.0.0.1:54322');
+test('real Supabase store: tenant scope, OAuth replay, concurrent reserve, verified webhook and no simulated mutation',async t=>{
+ const pool=new pg.Pool({connectionString:cfg.DB_URL,max:4});t.after(()=>pool.end());
+ const staff=randomUUID(),a=randomUUID(),b=randomUUID(),db=await pool.connect();let tenant,foreign,intent;
+ try{
+  await db.query('begin');
+  for(const id of [staff,a,b])await db.query('insert into auth.users(id,email) values($1,$2)',[id,id+'@example.invalid']);
+  await db.query("insert into gc_private.platform_staff(user_id,role) values($1,'platform_admin')",[staff]);
+  await db.query('set local role authenticated');
+  const claims=async id=>db.query("select set_config('request.jwt.claims',$1,true)",[JSON.stringify({sub:id,role:'authenticated',is_anonymous:false})]);
+  await claims(staff);
+  const ws=async name=>(await db.query("select (public.gc_platform_save_workspace(null,null,$1,'retail','#0066FF',4,array['crm'])).tenant_id id",[name])).rows[0].id;
+  tenant=await ws('MP fixture A');foreign=await ws('MP fixture B');
+  await db.query('reset role');
+  await db.query("insert into public.gc_memberships(tenant_id,user_id,role) values($1,$2,'admin'),($3,$4,'admin')",[tenant,a,foreign,b]);
+  await db.query('set local role authenticated');await claims(a);
+  await db.query('select public.gc_payment_test_connect($1,true,0)',[tenant]);
+  intent=(await db.query("select public.gc_payment_test_create($1,'merchant','order','QA-1','QA fixture',125050,null,null) as v",[tenant])).rows[0].v;
+  await db.query('commit');
+ }catch(e){await db.query('rollback');throw e}finally{db.release()}
+ const store=sandboxStore(pool),key=randomBytes(32),seller='987654321',app='99',secret='fixture-webhook',email='test_user_fixture@testuser.com';
+ const config={mode:'test',payer:email,merchantSellers:new Set([seller]),billingSellers:new Set(),merchant:{clientId:app,clientSecret:'fixture',redirect:'https://example.invalid/return',webhookSecret:secret},platform:{clientId:'100',backUrl:'https://example.invalid/return',webhookSecret:'billing'},billing:null};
+ const remote={id:'ORDTSTFIXTURE1234567890',external_reference:intent.id,user_id:seller,integration_data:{application_id:app},currency:'ARS',type:'online',processing_mode:'manual',total_amount:'1250.50',status:'created',last_updated_date:'2027-01-02T00:00:00Z',checkout_url:'https://www.mercadopago.com.ar/checkout/v1/redirect?order_id=ORDTSTFIXTURE1234567890'};
+ let calls=0;
+ const provider={exchange:async()=>({user_id:seller,live_mode:false,access_token:'test-fixture-access',refresh_token:'test-fixture-refresh',scope:'read write',expires_in:3600}),order:async()=>{calls++;return remote},getOrder:async()=>({...remote,status:'processed',status_detail:'accredited',total_paid_amount:'1250.50',last_updated_date:'2027-01-02T00:01:00Z',transactions:{payments:[{status:'processed',status_detail:'accredited',amount:'1250.50'}]}})};
+ const s=sandboxService({store,provider,config,key});
+ await assert.rejects(()=>s.oauthStart(a,foreign));
+ const {url}=await s.oauthStart(a,tenant),state=new URL(url).searchParams.get('state');
+ await assert.rejects(()=>s.oauthComplete(b,tenant,{state,code:'fixture'}));
+ await s.oauthComplete(a,tenant,{state,code:'fixture'});await assert.rejects(()=>s.oauthComplete(a,tenant,{state,code:'fixture'}));
+ await assert.rejects(()=>s.start(b,tenant,intent.id));
+ await Promise.all([s.start(a,tenant,intent.id),s.start(a,tenant,intent.id)]);assert.equal(calls,1);
+ assert.equal((await s.read(a,tenant,intent.id)).state,'created');await assert.rejects(()=>s.read(staff,tenant,intent.id));
+ const ts=Math.floor(Date.now()/1000).toString(),request='fixture-req',sig=createHmac('sha256',secret).update('id:'+remote.id.toLowerCase()+';request-id:'+request+';ts:'+ts+';').digest('hex');
+ const args=['merchant',new URLSearchParams({'data.id':remote.id}),{'x-request-id':request,'x-signature':'ts='+ts+',v1='+sig},{type:'order',live_mode:false,user_id:seller,data:{id:remote.id}}];
+ await s.webhook(...args);await s.webhook(...args);
+ assert.equal((await s.read(a,tenant,intent.id)).status,'approved');
+ const rows=await pool.query('select status from gc_private.payment_test_intents where id=$1',[intent.id]);assert.equal(rows.rows[0].status,'pending');
+ const d=await pool.query("select count(*)::int n from gc_private.mp_sandbox_deliveries where circuit='merchant' and request_id=$1",[request]);assert.equal(d.rows[0].n,1);
+ const token=await pool.query('select grant_ciphertext from gc_private.mp_test_sellers where tenant_id=$1',[tenant]);assert.ok(!token.rows[0].grant_ciphertext.includes('test-fixture-access'));
+});
