@@ -61,6 +61,9 @@ export async function testRoutes({t,db,config,one,two,guest,a,b}) {
   const requests=url+'/approvals';
   const ask={agentId,version:2,action:'send_message',parameters:{text:'Synthetic'}};
   await call(one,requests,403,{...ask,action:'change_budget'});
+  await call(one,requests,422,{...ask,parameters:{text:' ' }});
+  await call(one,requests,422,{...ask,parameters:{text:'Synthetic',recipient:'other'}});
+  assert.equal((await call(one,requests,200)).length,0);
   const request=await call(one,requests,201,ask);
   const decide=(user,r,status,decision='approved')=>call(user,requests+'/'+r.id+'/decision',status,{decision});
   await decide(two,request,403);
@@ -73,13 +76,20 @@ export async function testRoutes({t,db,config,one,two,guest,a,b}) {
   try {
     const own=await call(two,requests,201,ask);
     await decide(two,own,403);
+    // Old invalid payloads may be rejected but must never be approved.
+    const legacy=await call(one,requests,201,ask);
+    await db.query("update gc_private.requests set parameters=$2 where id=$1",
+      [legacy.id,{text:'Synthetic',recipient:'other'}]);
+    await decide(two,legacy,422);
+    await decide(two,legacy,200,'rejected');
     await decide(two,request,200);
     await decide(two,request,409,'rejected');
     const log=await call(one,requests,200);
-    assert.equal(log.length,1);
-    assert.equal(log[0].reviewer,two.id);
-    assert.equal(log[0].status,'approved');
-    assert.deepEqual(log[0].parameters,ask.parameters);
+    assert.equal(log.length,2);
+    const approved=log.find(r=>r.id===request.id);
+    assert.equal(approved.reviewer,two.id);
+    assert.equal(approved.status,'approved');
+    assert.deepEqual(approved.parameters,ask.parameters);
     await decide(two,await call(one,requests,201,ask),200,'rejected');
     const expired=await call(one,requests,201,ask);
     await db.query("update gc_private.requests set expires_at=now()-interval '1 hour' where id=$1",[expired.id]);

@@ -34,7 +34,7 @@ membership and rechecks the locked role inside the write or read transaction.
 | GET | /{id} | Current opportunity and version |
 | GET | /{id}/events | Ordered stage history |
 | POST | /{id}/stage | `{"version":1,"stage":"lost","reason":"Declined"}` |
-| POST | /{id}/approvals | agentId, version, action and a nonempty parameters object |
+| POST | /{id}/approvals | agentId, version, action and validated action-specific parameters |
 | GET | /{id}/approvals | Own requests, or all for tenant admins, with status and reviewer |
 | POST | /{id}/approvals/{requestId}/decision | `{"decision":"approved"}` or `{"decision":"rejected"}` |
 
@@ -48,7 +48,25 @@ the exact stored deal version, agent, action and parameters. Approvals recheck
 the original member and current agent permissions. A decision records a
 review only. No send, budget change, external integration or execution token
 is issued. Do not submit credentials or real customer data in parameters.
-Action-specific payload schemas and execution controls are pending.
+### Provisional ARM review payloads
+
+Each action accepts exactly these fields. Unknown fields, invalid values or
+unrecognized actions cannot be approved (422 for an invalid payload after
+authorization; malformed request envelopes return 400).
+
+| Action | Parameters |
+| --- | --- |
+| send_message | `{"text":"Synthetic message"}` (1–2000 UTF-16 units, nonblank) |
+| update_record | `{"title":"Synthetic opportunity"}` (1–160 UTF-16 units, nonblank) |
+| change_budget | `{"campaignId":"synthetic_01","amountMinor":12500,"currency":"ARS"}` (positive safe integer minor units; ARS or USD; 1–100 ASCII campaign identifier characters) |
+
+These schemas are deliberately provisional and review-only: external
+destination and tenant-scoped campaign ownership are not yet resolved.
+Do not use these requests to execute actions. Existing out-of-contract
+requests cannot be approved under the new rules; an authorized reviewer
+may reject them. Payload text is not sanitized for eventual rendering and
+must be rendered as text, never as HTML. Execution controls and integration
+ownership checks remain pending.
 
 ## Tests and rollback
 
