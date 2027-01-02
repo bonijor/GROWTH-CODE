@@ -2,11 +2,13 @@
 import pg from 'pg';
 import {createClient} from '@supabase/supabase-js';
 import {createTestProvider} from '../core/mp-sandbox.mjs';
+import {requireQaAccountIsolation} from '../core/mp-qa-preflight.mjs';
 import {sandboxStore} from './mp-sandbox-store.mjs';
 import {sandboxService} from './mp-sandbox-service.mjs';
 import {sandboxHttp} from './mp-sandbox-http.mjs';
 const e=process.env;
 if(e.GC_MP_SANDBOX_ENABLED!=='true'||e.NODE_ENV==='production')throw Error('Sandbox disabled');
+requireQaAccountIsolation(e);
 for(const k of ['GC_MP_SANDBOX_DB_URL','SUPABASE_URL','SUPABASE_ANON_KEY','GC_MP_ENCRYPTION_KEY','GC_MP_TEST_BUYER_EMAIL','GC_MP_CONNECT_APP_ID','GC_MP_CONNECT_CLIENT_SECRET','GC_MP_CONNECT_REDIRECT','GC_MP_CONNECT_WEBHOOK_SECRET','GC_MP_BILLING_APP_ID','GC_MP_BILLING_BACK_URL','GC_MP_BILLING_WEBHOOK_SECRET','GC_MP_TEST_MERCHANT_IDS','GC_MP_TEST_BILLING_IDS'])if(!e[k])throw Error('Missing sandbox configuration: '+k);
 const list=s=>new Set(s.split(',').map(x=>x.trim()).filter(Boolean));
 const config={mode:'test',payer:e.GC_MP_TEST_BUYER_EMAIL,merchantSellers:list(e.GC_MP_TEST_MERCHANT_IDS),billingSellers:list(e.GC_MP_TEST_BILLING_IDS),

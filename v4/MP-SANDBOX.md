@@ -110,3 +110,21 @@ a activos/pagados por esta prueba. Los $500 no constituyen un plan comercial
 definitivo. Verificación externa con cuentas y credenciales reales de
 sandbox sigue pendiente; no confundir fixture con transacción Mercado Pago.
 Fuente de estados: https://www.mercadopago.com.ar/developers/es/docs/checkout-pro-orders/payment-management/status/order-status
+
+
+### Iteración 5: verificación portal y bloqueo de arranque
+Billing se verificó en la pestaña Prueba tras reautenticación QR. El vendedor
+que figura en su panel coincide con el vendedor de prueba previamente
+reservado de forma provisional para Connect. No se asume que sean receptores
+independientes. La identificación verificada de Billing se conserva fuera
+de Git y se retira la asignación provisional Connect; falta verificar dos
+vendedores independientes. No se ha copiado ni revelado el token privado.
+El servicio de laboratorio ahora aplica el preflight de separación antes
+de inicializar transporte: dos o más comercios distintos, exactamente un
+receptor Billing, aplicaciones distintas, correo ficticio y sin solapamiento.
+La prueba real requiere una base aislada, hosting HTTPS apto para uso
+comercial, secretos alojados en un gestor y callback/webhook revisados.
+No se habilita APP_USR por prefijo ni se introducen credenciales de producción.
+El portal documenta que el flujo de suscripciones puede requerir las
+credenciales de una cuenta de vendedor genuinamente ficticia; jamás utilizar
+credenciales de producción de la cuenta titular.
