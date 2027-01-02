@@ -32,7 +32,7 @@ async function signIn(anonymous = false) {
   assert.equal(result.error?.message, undefined);
   assert.ok(result.data.session);
   assert.equal(result.data.user.is_anonymous, anonymous);
-  return { client, id: result.data.user.id };
+  return { client, id: result.data.user.id, email:result.data.user.email };
 }
 async function rows(client) {
   const result = await client.from('gc_contacts').select('tenant_id,name');
@@ -110,6 +110,59 @@ test('real local Auth and RLS', { timeout: 90000 }, async t => {
     assert.deepEqual((await two.client.from('gc_workspace_settings').select('tenant_id')).data,[{tenant_id:tenant}]);
     await db.query('update gc_private.platform_staff set active=false where user_id=$1',[operator.id]);
     assert.equal((await operator.client.rpc('gc_platform_workspaces')).error?.code,'42501');
+  });
+
+  await t.test('secure onboarding, invitation lifecycle and concurrent workspace seats', async () => {
+    const operator=await signIn(), owner=await signIn(), member=await signIn(), rival=await signIn();
+    await db.query("insert into gc_private.platform_staff(user_id,role) values($1,'platform_admin')",[operator.id]);
+    const params={p_tenant:null,p_version:null,p_name:'Synthetic trade',p_business_type:'trades',
+      p_brand_color:'#0066FF',p_max_users:2,p_modules:['crm','tasks','reports']};
+    const created=await operator.client.rpc('gc_platform_save_workspace',params).single();
+    assert.equal(created.error?.message,undefined);
+    const tenant=created.data.tenant_id;
+    const issue=(user,email,role)=>user.client.rpc('gc_issue_workspace_invitation',
+      {p_tenant:tenant,p_email:email,p_role:role});
+    const accept=(user,token)=>user.client.rpc('gc_accept_workspace_invitation',{p_token:token});
+    assert.equal((await issue(owner,owner.email,'admin')).error?.code,'42501');
+    assert.equal((await issue(operator,owner.email,'advisor')).error?.code,'42501');
+    const self=await issue(operator,operator.email,'admin');
+    assert.equal(self.error?.message,undefined);
+    assert.equal((await accept(operator,self.data.token)).error?.code,'42501');
+    const previous=await issue(operator,owner.email,'admin');
+    const invitation=await issue(operator,owner.email,'admin');
+    assert.equal(invitation.error?.message,undefined);
+    assert.equal((await accept(owner,previous.data.token)).error?.code,'42501');
+    assert.equal((await accept(member,invitation.data.token)).error?.code,'42501');
+    assert.equal((await accept(guest,invitation.data.token)).error?.code,'42501');
+    const accepted=await accept(owner,invitation.data.token);
+    assert.equal(accepted.error?.message,undefined);
+    assert.deepEqual(accepted.data,{tenant_id:tenant,role:'admin'});
+    assert.equal((await accept(owner,invitation.data.token)).error?.code,'42501');
+    assert.equal((await issue(operator,member.email,'admin')).error?.code,'42501');
+    assert.equal((await resolveActor(owner.client,tenant)).actor.role,'admin');
+    assert.equal((await resolveActor(operator.client,tenant)).ok,false);
+    assert.equal((await issue(member,member.email,'advisor')).error?.code,'42501');
+    const expired=await issue(owner,member.email,'advisor');
+    await db.query("update gc_private.workspace_invitations set expires_at=now()-interval '1 second' where id=$1",[expired.data.id]);
+    assert.equal((await accept(member,expired.data.token)).error?.code,'42501');
+    const first=await issue(owner,member.email,'advisor'), second=await issue(owner,rival.email,'supervisor');
+    assert.equal(first.error?.message,undefined); assert.equal(second.error?.message,undefined);
+    const admitted=await Promise.all([accept(member,first.data.token),accept(rival,second.data.token)]);
+    assert.equal(admitted.filter(x=>!x.error).length,1);
+    assert.equal(admitted.filter(x=>x.error?.code==='23514').length,1);
+    const count=await db.query('select count(*)::int n from public.gc_memberships where tenant_id=$1 and active',[tenant]);
+    assert.equal(count.rows[0].n,2);
+    const stored=await db.query("select encode(secret_hash,'hex') hash,accepted_at from gc_private.workspace_invitations where id=$1",[invitation.data.id]);
+    assert.equal(stored.rows[0].hash.length,64);
+    assert.notEqual(stored.rows[0].hash,invitation.data.token);
+    assert.ok(stored.rows[0].accepted_at);
+    const reduced=await operator.client.rpc('gc_platform_save_workspace',{...params,p_tenant:tenant,p_version:1,p_max_users:1}).single();
+    assert.equal(reduced.error?.code,'23514');
+    const loser=admitted[0].error?member:rival, loserInvite=admitted[0].error?first:second;
+    await db.query('update public.gc_memberships set active=false where tenant_id=$1 and user_id=$2',[tenant,owner.id]);
+    assert.equal((await accept(loser,loserInvite.data.token)).error?.code,'42501');
+    await db.query('update public.gc_memberships set active=true where tenant_id=$1 and user_id=$2',[tenant,owner.id]);
+    assert.equal((await resolveActor(owner.client,tenant)).actor.role,'admin');
   });
 
   await t.test('HTTP persistence and approvals', async t => {
