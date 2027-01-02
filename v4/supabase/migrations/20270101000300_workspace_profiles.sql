@@ -39,7 +39,7 @@ begin
     if not found then raise exception 'Access denied' using errcode='42501'; end if;
   end if;
   select * into prior from gc_private.workspace_profiles x where x.tenant_id=p_tenant and x.role=p_role;
-  if coalesce(prior.version,0)<>p_version then raise exception 'Profile version conflict' using errcode='40001'; end if;
+  if coalesce(prior.version,0)<>p_version then raise exception 'Profile version conflict' using errcode='PT409'; end if;
   if prior.version is not null then previous:=to_jsonb(prior); end if;
   insert into gc_private.workspace_profiles as current_profile(tenant_id,role,crm_read,crm_write)
     values(p_tenant,p_role,p_read,p_write)

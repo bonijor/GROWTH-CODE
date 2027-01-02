@@ -100,7 +100,9 @@ export async function testRoutes({t,db,config,one,two,guest,a,b}) {
     assert.equal((await profile(one,'advisor',true,false,0)).error?.code,'42501');
     assert.equal((await profile(two,'administrative',true,true,0)).error?.code,'22023');
     assert.equal((await profile(two,'advisor',true,false,0)).error?.message,undefined);
-    assert.equal((await profile(two,'advisor',true,true,0)).error?.code,'40001');
+    const conflict=await profile(two,'advisor',true,true,0);
+    assert.equal(conflict.status,409,JSON.stringify(conflict.error));
+    assert.equal(conflict.error?.code,'PT409');
     await call(one,url,200);
     await call(one,root,403,{title:'Denied by profile'});
     await call(one,requests,403,ask);

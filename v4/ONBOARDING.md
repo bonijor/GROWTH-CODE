@@ -38,7 +38,7 @@
   Devuelve error si no hay plaza, si la invitación expiró/fue usada o si
   el emisor perdió autoridad. No reactiva miembros existentes.
 - `gc_set_workspace_profile(p_tenant,p_role,p_read,p_write,p_version)`:
-  versión 0 para crear, versión actual para actualizar. Error 40001 si
+  versión 0 para crear, versión actual para actualizar. HTTP 409 (PT409) si
   versión obsoleta; volver a leer en futura interfaz de configuración.
 - `gc_my_crm_permission(p_tenant,p_write)`: devuelve solo la facultad
   del usuario actual; no permite consultar identidad o permisos ajenos.
