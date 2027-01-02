@@ -1,7 +1,7 @@
 name: PR 1 local Supabase validation
 on:
   push:
-    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation, feat/v4-protected-crm-arm, fix/v4-arm-payload-validation, feat/v4-workspace-control-plane, feat/v4-workspace-onboarding, feat/v4-commercial-control]
+    branches: [fix/pr1-v4-tenant-guards, develop/v4-foundation, feat/v4-protected-crm-arm, fix/v4-arm-payload-validation, feat/v4-workspace-control-plane, feat/v4-workspace-onboarding, feat/v4-commercial-control, feat/v4-payments-foundation]
 permissions:
   contents: read
 jobs:
@@ -53,6 +53,8 @@ jobs:
             -f v4/supabase/migrations/20270101000200_workspace_onboarding.sql \
             -f v4/supabase/migrations/20270101000300_workspace_profiles.sql \
             -f v4/supabase/migrations/20270101000400_commercial_control.sql \
+            -f v4/supabase/migrations/20270101000500_payments_foundation.sql \
+            -f v4/supabase/tests/payments.psql \
             -f v4/supabase/tests/tenant_contacts.psql \
             -f v4/supabase/tests/workspaces.psql
           psql -X -h 127.0.0.1 -p 54322 -U postgres -d postgres -v ON_ERROR_STOP=1 -c "notify pgrst, 'reload schema'"
@@ -66,7 +68,7 @@ jobs:
           cd "$RUNNER_TEMP/gc-local"
           if [ -f supabase/config.toml ]; then ./bin/supabase stop --no-backup; fi
   workspace-preview:
-    if: github.ref == 'refs/heads/feat/v4-workspace-control-plane' || github.ref == 'refs/heads/feat/v4-workspace-onboarding' || github.ref == 'refs/heads/feat/v4-commercial-control'
+    if: github.ref == 'refs/heads/feat/v4-workspace-control-plane' || github.ref == 'refs/heads/feat/v4-workspace-onboarding' || github.ref == 'refs/heads/feat/v4-commercial-control' || github.ref == 'refs/heads/feat/v4-payments-foundation'
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -82,4 +84,5 @@ jobs:
           npm install --ignore-scripts --no-audit --no-fund --no-save playwright@1.62.1
           npx playwright install --with-deps chromium
           node v4/preview/workspaces.browser.cjs
-          if [ "$GITHUB_REF" = "refs/heads/feat/v4-commercial-control" ]; then node v4/preview/commercial.browser.cjs; fi
+          node v4/preview/commercial.browser.cjs
+          node v4/preview/payments.browser.cjs
