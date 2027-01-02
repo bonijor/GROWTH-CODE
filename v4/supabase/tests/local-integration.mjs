@@ -92,6 +92,26 @@ test('real local Auth and RLS', { timeout: 90000 }, async t => {
     assert.equal(result.error?.code, 'PGRST106');
   });
 
+  await t.test('platform configuration RPC uses real Auth and separates operator and tenant roles', async () => {
+    const operator = await signIn();
+    await db.query("insert into gc_private.platform_staff(user_id,role) values($1,'platform_admin')",[operator.id]);
+    const params = {p_tenant:null,p_version:null,p_name:'Synthetic workshop',p_business_type:'trades',
+      p_brand_color:'#0066FF',p_max_users:8,p_modules:['tasks','quotes','reports']};
+    assert.equal((await two.client.rpc('gc_platform_save_workspace',params)).error?.code,'42501');
+    const saved = await operator.client.rpc('gc_platform_save_workspace',params).single();
+    assert.equal(saved.error?.message,undefined);
+    const tenant = saved.data.tenant_id;
+    const list = await operator.client.rpc('gc_platform_workspaces');
+    assert.equal(list.error?.message,undefined);
+    assert.deepEqual(list.data.map(x=>x.tenant_id),[tenant]);
+    assert.deepEqual((await operator.client.from('gc_workspace_settings').select('tenant_id')).data,[]);
+    assert.deepEqual((await two.client.from('gc_workspace_settings').select('tenant_id')).data,[]);
+    await db.query("insert into public.gc_memberships(tenant_id,user_id,role) values($1,$2,'admin')",[tenant,two.id]);
+    assert.deepEqual((await two.client.from('gc_workspace_settings').select('tenant_id')).data,[{tenant_id:tenant}]);
+    await db.query('update gc_private.platform_staff set active=false where user_id=$1',[operator.id]);
+    assert.equal((await operator.client.rpc('gc_platform_workspaces')).error?.code,'42501');
+  });
+
   await t.test('HTTP persistence and approvals', async t => {
     await testRoutes({t,db,config,one,two,guest,a,b});
   });
